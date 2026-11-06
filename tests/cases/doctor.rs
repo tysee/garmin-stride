@@ -7,13 +7,16 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, ErrorKind, Write},
     net::TcpListener,
     process::{Command, Output},
     thread,
+    time::{Duration, Instant},
 };
 
 const KEY: &str = "fixture-api-key-never-real";
+/// Longest the stand-in waits for a connection or request bytes before failing the test.
+const FIXTURE_DEADLINE: Duration = Duration::from_secs(10);
 const PROXY_VARIABLES: [&str; 8] = [
     "HTTPS_PROXY",
     "https_proxy",
@@ -66,25 +69,51 @@ fn closed_base() -> Result<String> {
 }
 
 /// A loopback stand-in answering `count` keyless requests with HTTP 401; returns their heads.
+/// Every answer closes its connection, so the client opens a fresh one for each probe, and a
+/// missing connection or request fails the test after `FIXTURE_DEADLINE` instead of hanging.
 fn answer_unauthorized(count: usize) -> Result<(String, thread::JoinHandle<Result<Vec<String>>>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
     let base = format!("http://{}", listener.local_addr()?);
     let server = thread::spawn(move || -> Result<Vec<String>> {
         let mut requests = Vec::new();
-        for _ in 0..count {
-            let (stream, _) = listener.accept()?;
+        for answered in 0..count {
+            let deadline = Instant::now() + FIXTURE_DEADLINE;
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        anyhow::bail!(
+                            "doctor fixture: no connection for request {} of {count} within {FIXTURE_DEADLINE:?}",
+                            answered + 1
+                        );
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(FIXTURE_DEADLINE))?;
             let mut reader = BufReader::new(stream.try_clone()?);
             let mut head = String::new();
             loop {
                 let mut line = String::new();
-                reader.read_line(&mut line)?;
+                reader
+                    .read_line(&mut line)
+                    .context("doctor fixture: reading the request head")?;
                 if line == "\r\n" || line.is_empty() {
                     break;
                 }
                 head.push_str(&line);
             }
             requests.push(head);
-            (&stream).write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n")?;
+            (&stream).write_all(
+                b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )?;
+            drop(reader);
+            drop(stream);
         }
         Ok(requests)
     });
