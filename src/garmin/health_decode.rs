@@ -109,8 +109,9 @@ fn single(
 pub(super) fn empty(value: &Json) -> bool {
     value.is_null() || value.as_object().is_some_and(|o| o.is_empty())
 }
-// Garmin can return a placeholder containing recommendations but no observed sleep.
-// Never infer a date for a populated observation or ignore an unknown populated field.
+// Garmin can return a placeholder containing recommendations (sleep need for this and the
+// next night, sleep-window alignment) but no observed sleep. Never infer a date for a
+// populated observation or ignore an unknown populated field.
 fn empty_sleep_observation(payload: &Json) -> bool {
     payload.get("id") == Some(&Json::Null)
         && payload.get("calendarDate") == Some(&Json::Null)
@@ -119,7 +120,7 @@ fn empty_sleep_observation(payload: &Json) -> bool {
                 value.is_null()
                     || match key.as_str() {
                         "deviceRemCapable" | "retro" => value.is_boolean(),
-                        "sleepNeed" => value.is_object(),
+                        "sleepNeed" | "nextSleepNeed" | "sleepAlignment" => value.is_object(),
                         _ => false,
                     }
             })

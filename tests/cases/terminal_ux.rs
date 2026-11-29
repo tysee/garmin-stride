@@ -215,14 +215,15 @@ fn failed_health_import_retains_its_screen_and_input() -> Result<()> {
     ui.until("> Custom period")?;
     ui.send(b"\r")?;
     ui.until("Enter continue  Esc cancel")?;
-    ui.send(b"2026-10-24\r")?;
+    // An explicit END keeps the period one window, so no confirmation depends on today.
+    ui.send(b"2026-10-24 2026-10-24\r")?;
     ui.until("Action failed")?;
     ui.send(b"\r")?;
     ui.until("> Import health")?;
     ui.send(b"\r")?;
     ui.until("> Custom period")?;
     ui.send(b"\r")?;
-    ui.until("> 2026-10-24_")?;
+    ui.until("> 2026-10-24 2026-10-24_")?;
     ui.exit()
 }
 

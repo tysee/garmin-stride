@@ -46,8 +46,8 @@ tools through mise. Do not install tools or dependencies without authorization.
   previous snapshots. MCP reads local data and explicit granted sync tools refresh it; all health reads share the
   authenticated profile used for activities. Readiness requires native Connect auth.
   Garmin's explicit empty sleep DTO (`id` and `calendarDate` null, no observation
-  fields populated) is `no_data`; device flags and `sleepNeed` recommendations do
-  not establish an observed sleep record. Undated observations remain errors.
+  fields populated) is `no_data`; device flags, `sleepNeed`/`nextSleepNeed` recommendations
+  and the `sleepAlignment` window do not establish an observed sleep record. Undated observations remain errors.
   An empty Body Battery report may contain only timestamp/null placeholders with
   explicitly null descriptors and summary fields; it is `no_data`, not measured
   samples. Populated samples still require column descriptors.

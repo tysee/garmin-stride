@@ -186,3 +186,36 @@ fn empty_body_battery_placeholders_do_not_require_invented_columns() -> Result<(
     assert!(decode(date, Metric::BodyBattery, empty, bounded).is_err());
     Ok(())
 }
+#[test]
+fn empty_sleep_dto_with_planning_blocks_is_no_data() -> Result<()> {
+    // Shape Garmin returned for a night without a recorded sleep (values synthetic).
+    let date = "2026-11-28".parse()?;
+    let need = json!({"calendarDate":"2026-11-28","deviceId":1,"baseline":480,"actual":470,
+        "feedback":"NO_CHANGE","displayedForTheDay":true,"recommendedBedtimeStartMins":1320});
+    let empty = json!({"id":null,"userProfilePK":null,"calendarDate":null,"sleepTimeSeconds":null,
+        "napTimeSeconds":null,"sleepWindowConfirmed":null,"sleepWindowConfirmationType":null,
+        "sleepStartTimestampGMT":null,"sleepEndTimestampGMT":null,"sleepStartTimestampLocal":null,
+        "sleepEndTimestampLocal":null,"autoSleepStartTimestampGMT":null,
+        "autoSleepEndTimestampGMT":null,"sleepQualityTypePK":null,"sleepResultTypePK":null,
+        "unmeasurableSleepSeconds":null,"deepSleepSeconds":null,"lightSleepSeconds":null,
+        "remSleepSeconds":null,"awakeSleepSeconds":null,"deviceRemCapable":true,"retro":false,
+        "sleepNeed":need.clone(),"nextSleepNeed":need,
+        "sleepAlignment":{"calendarDate":"2026-11-28","deviceId":1,"status":"ALIGNED",
+            "sleepNeedBaselineMins":480,"optimalSleepWindowStartMins":1320,
+            "lastSleepMidpointMins":null}});
+    let (section, samples) = decode(date, Metric::Sleep, empty.clone(), limits())?;
+    assert!(section.records.is_empty() && samples.is_empty());
+    for (key, value) in [
+        ("nextSleepNeed", json!(480)),
+        ("sleepAlignment", json!("ALIGNED")),
+        ("deepSleepSeconds", json!(3600)),
+    ] {
+        let mut malformed = empty.clone();
+        malformed[key] = value;
+        assert!(
+            decode(date, Metric::Sleep, malformed, limits()).is_err(),
+            "{key}"
+        );
+    }
+    Ok(())
+}
