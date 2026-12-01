@@ -116,12 +116,18 @@ stride coach show --start 2026-10-26 --end 2026-11-01
 stride coach reschedule --schedule-id SCHEDULE_ID --date 2026-11-02
 stride coach reconcile-reschedule --schedule-id SCHEDULE_ID
 stride coach clear-reschedule --schedule-id SCHEDULE_ID
+stride coach schedule --workout-id WORKOUT_ID --date 2026-11-04
+stride coach unschedule --schedule-id SCHEDULE_ID
+stride coach reconcile-calendar-write --id WRITE_ID
+stride coach clear-calendar-write --id WRITE_ID
 stride workout drafts
 ```
 
-`coach reschedule` writes to Garmin immediately after journaling the move; the two
-follow-ups only read Garmin or close a journal row you checked yourself. See
-[Move one session](coach.md#move-one-session-to-another-date).
+`coach reschedule`, `coach schedule` and `coach unschedule` write to Garmin
+immediately after journaling the request; the reconcile and clear follow-ups only
+read Garmin or close a journal row you checked yourself. See
+[Move one session](coach.md#move-one-session-to-another-date) and
+[Place or remove a workout](coach.md#place-a-library-workout-on-a-date-or-remove-a-session).
 
 Without `--standalone`, `workout list` includes imported Coach definitions too.
 The Coach menu opens the current UTC week; choose another date if your Garmin

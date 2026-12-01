@@ -1,6 +1,6 @@
 //! src/interface/terminal/coach.rs presents Coach plans and sessions separately from the library.
-//! Week navigation and details read local snapshots; explicit sync and the confirmed move of
-//! one session invoke the shared CLI, and existing workout/draft screens own step review, save
+//! Week navigation and details read local snapshots; explicit sync, the confirmed move or removal
+//! of one session and the confirmed placement of one library workout invoke the shared CLI, and existing workout/draft screens own step review, save
 //! and delivery actions.
 
 use super::{
@@ -12,10 +12,13 @@ use crate::{
     health::Date,
     interface::{
         cli::{self, Command},
-        coach::{CoachCommand, reschedule_line, reschedule_note},
+        coach::{CoachCommand, calendar_line, calendar_note, reschedule_line, reschedule_note},
         workouts,
     },
-    workouts::coach::{Reschedule, RescheduleState, Session, Snapshot, Window},
+    workouts::coach::{
+        Reschedule, RescheduleState, Session, Snapshot, Window,
+        calendar::{CalendarAction, CalendarWrite, CalendarWriteState},
+    },
 };
 use anyhow::Result;
 
@@ -53,6 +56,14 @@ fn choices(window: Window, snapshot: Option<&Snapshot>, moves: &[Reschedule]) ->
         ),
         Choice::new("Previous week", "Read the preceding week locally"),
         Choice::new("Next week", "Read the following week locally"),
+        Choice::new(
+            "Schedule workout",
+            "Place a library workout on a Garmin calendar date after review",
+        ),
+        Choice::new(
+            "Calendar writes",
+            "Journaled placements and removals in this week; settle unresolved ones",
+        ),
     ];
     if let Some(s) = snapshot {
         rows.extend(s.sessions.iter().map(|row| {
@@ -170,8 +181,10 @@ impl App {
                     state = Selection::default();
                     Ok(())
                 }
+                Some(7) => self.coach_schedule_workout(window),
+                Some(8) => self.coach_calendar_writes(window),
                 Some(index) => {
-                    if let Some(row) = snapshot.as_ref().and_then(|s| s.sessions.get(index - 7)) {
+                    if let Some(row) = snapshot.as_ref().and_then(|s| s.sessions.get(index - 9)) {
                         self.coach_session(row)
                     } else {
                         Ok(())
@@ -227,6 +240,10 @@ impl App {
                 "Reschedule",
                 "Move this session to another Garmin calendar date after review",
             ),
+            Choice::new(
+                "Unschedule",
+                "Remove this session from the Garmin calendar after review",
+            ),
             Choice::new("Review drafts", "Open the shared before/after review queue"),
         ];
         let title = format!("Coach: {}", session.workout.name);
@@ -240,6 +257,7 @@ impl App {
                 Some(1) => self.coach_schedule_details(session),
                 Some(2) => self.coach_result(session),
                 Some(3) => self.coach_reschedule(session),
+                Some(4) => self.coach_unschedule(session),
                 Some(_) => self.workout_drafts(),
             };
             self.recover("Coach session", outcome)?;
@@ -371,6 +389,182 @@ impl App {
                                 action: CoachCommand::ClearReschedule {
                                     schedule_id: session.schedule_id,
                                 },
+                            },
+                        )
+                        .map(|_| ());
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    /// Place one library workout on a date after review and confirmation.
+    fn coach_schedule_workout(&mut self, window: Window) -> Result<()> {
+        let Some(value) = self.view.prompt(
+            "Schedule workout",
+            "Library workout ID (workout list or a session's workout ID)",
+            true,
+        )?
+        else {
+            return Ok(());
+        };
+        let workout_id: u64 = value.trim().parse()?;
+        let service = workouts::service(&Settings::load(&self.config)?)?;
+        let workout = service.get(workout_id)?;
+        let Some(value) = self.view.prompt(
+            "Schedule workout",
+            &format!(
+                "Garmin calendar date YYYY-MM-DD (this week: {} to {})",
+                window.start, window.end
+            ),
+            true,
+        )?
+        else {
+            return Ok(());
+        };
+        let date: Date = value.trim().parse()?;
+        let question = format!("Place {} on {} in Garmin?", workout.name, date);
+        let details = format!(
+            "Workout: {} (ID {})\nPlan: {}\nDate: {}\n\nGarmin creates a new calendar entry for this library workout. Stride journals the request, sends it once and reads the new entry back. Existing sessions are not moved. Sync that week afterwards.",
+            workout.name,
+            workout.id,
+            workout
+                .coach_plan_id
+                .map_or("standalone".into(), |v| v.to_string()),
+            date
+        );
+        if !self.confirm("Schedule workout", &question, &details)? {
+            return Ok(());
+        }
+        let _reporting = self.report_rate_waits()?;
+        let result = self.run_command(
+            "Schedule workout",
+            "Placing the workout in Garmin...",
+            "Waiting for Garmin",
+            Command::Coach {
+                action: CoachCommand::Schedule { workout_id, date },
+            },
+        )?;
+        self.coach_message("Schedule result", &result?)
+    }
+    /// Remove one session after review and confirmation; the library workout stays.
+    fn coach_unschedule(&mut self, session: &Session) -> Result<()> {
+        let question = format!(
+            "Remove {} on {} from the Garmin calendar?",
+            session.workout.name, session.date
+        );
+        let details = format!(
+            "Workout: {} (ID {})\nPlan: {}\nSchedule ID: {}\nDate: {}\n\nStride journals the request, re-reads the entry, refuses a changed date or workout, deletes only this calendar entry and reads it back. The workout stays in the library. Sync this week afterwards.",
+            session.workout.name,
+            session.workout.id,
+            session
+                .workout
+                .coach_plan_id
+                .map_or("none".into(), |v| v.to_string()),
+            session.schedule_id,
+            session.date
+        );
+        if !self.confirm("Unschedule session", &question, &details)? {
+            return Ok(());
+        }
+        let _reporting = self.report_rate_waits()?;
+        let result = self.run_command(
+            "Unschedule session",
+            "Removing the session in Garmin...",
+            "Waiting for Garmin",
+            Command::Coach {
+                action: CoachCommand::Unschedule {
+                    schedule_id: session.schedule_id,
+                },
+            },
+        )?;
+        self.coach_message("Unschedule result", &result?)
+    }
+    /// List journaled placements and removals of a week; an unresolved one can be settled.
+    fn coach_calendar_writes(&mut self, window: Window) -> Result<()> {
+        let service = workouts::service(&Settings::load(&self.config)?)?;
+        let writes = service.coach_calendar_writes(window)?;
+        if writes.is_empty() {
+            return self.coach_message(
+                "Calendar writes",
+                "No placements or removals are journaled for this week.",
+            );
+        }
+        let rows: Vec<Choice> = writes
+            .iter()
+            .map(|w| {
+                Choice::new(
+                    format!(
+                        "{} {} | workout {}",
+                        match w.action {
+                            CalendarAction::Schedule => "Place",
+                            CalendarAction::Unschedule => "Remove",
+                        },
+                        w.date,
+                        w.workout_id
+                    ),
+                    calendar_line(w),
+                )
+            })
+            .collect();
+        let mut state = Selection::default();
+        let Some(index) = self
+            .view
+            .select("Calendar writes", &rows, &mut state, true)?
+        else {
+            return Ok(());
+        };
+        let Some(write) = writes.get(index) else {
+            return Ok(());
+        };
+        if write.state == CalendarWriteState::Pending {
+            return self.coach_pending_write(write);
+        }
+        let text = format!("{}\n{}", calendar_line(write), calendar_note(write));
+        self.coach_message("Calendar write", &text)
+    }
+    fn coach_pending_write(&mut self, write: &CalendarWrite) -> Result<()> {
+        let text = format!("{}\n{}", calendar_line(write), calendar_note(write));
+        let options = [
+            Choice::new("Back", "Keep the unresolved calendar write"),
+            Choice::new(
+                "Reconcile",
+                "Read the calendar entry back from Garmin; never writes",
+            ),
+            Choice::new(
+                "Clear unresolved write",
+                "Only after checking the Garmin calendar yourself; closes it as not applied",
+            ),
+        ];
+        match self.view.select(
+            "Unresolved calendar write",
+            &options,
+            &mut Selection::default(),
+            false,
+        )? {
+            Some(1) => {
+                let _reporting = self.report_rate_waits()?;
+                let result = self.run_command(
+                    "Reconcile calendar write",
+                    "Reading the calendar entry...",
+                    "Waiting for Garmin",
+                    Command::Coach {
+                        action: CoachCommand::ReconcileCalendarWrite { id: write.id },
+                    },
+                )?;
+                self.coach_message("Reconcile result", &result?)
+            }
+            Some(2) => {
+                if self.confirm(
+                    "Clear unresolved write",
+                    "I checked the Garmin calendar; close this write as not applied?",
+                    &text,
+                )? {
+                    return self
+                        .show_command(
+                            "Clear unresolved write",
+                            Command::Coach {
+                                action: CoachCommand::ClearCalendarWrite { id: write.id },
                             },
                         )
                         .map(|_| ());

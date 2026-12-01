@@ -1,7 +1,7 @@
 //! src/workouts/coach/document.rs defines the v1 Coach snapshot transport and storage contract.
 //! Conversion keeps Garmin DTOs outside the domain and returns local workout revisions for edits.
 
-use super::{Plan, Reschedule, Session, SkippedSession, Snapshot, Window};
+use super::{Plan, Reschedule, Session, SkippedSession, Snapshot, Window, calendar::CalendarWrite};
 use crate::workouts::{WorkoutError, document::LibraryDocument};
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +82,33 @@ impl From<Reschedule> for RescheduleDocument {
             state: r.state.as_str().into(),
             requested_at: r.requested_at,
             mcp_request: r.request,
+        }
+    }
+}
+/// One journaled placement or removal as CLI and MCP report it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarWriteDocument {
+    pub id: u64,
+    pub action: String,
+    pub workout_id: u64,
+    pub schedule_id: Option<u64>,
+    pub date: String,
+    pub state: String,
+    pub requested_at: String,
+    pub mcp_request: Option<String>,
+}
+impl From<CalendarWrite> for CalendarWriteDocument {
+    fn from(w: CalendarWrite) -> Self {
+        Self {
+            id: w.id,
+            action: w.action.as_str().into(),
+            workout_id: w.workout_id,
+            schedule_id: w.schedule_id,
+            date: w.date.to_string(),
+            state: w.state.as_str().into(),
+            requested_at: w.requested_at,
+            mcp_request: w.request,
         }
     }
 }

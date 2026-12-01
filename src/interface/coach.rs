@@ -1,5 +1,6 @@
-//! src/interface/coach.rs exposes explicit Coach imports, offline calendar reads and the
-//! journaled move of one scheduled session in the CLI. It composes the shared workout service
+//! src/interface/coach.rs exposes explicit Coach imports, offline calendar reads, the
+//! journaled move of one scheduled session and the journaled placement or removal of one
+//! calendar entry in the CLI. It composes the shared workout service
 //! and Garmin adapter; no plan or date decisions live here.
 
 use super::{output::Output, workouts::service};
@@ -9,7 +10,11 @@ use crate::{
     health::Date,
     workouts::coach::{
         Reschedule, RescheduleState,
-        document::{RescheduleDocument, SkippedSessionDocument, SnapshotDocument, window},
+        calendar::{CalendarAction, CalendarWrite, CalendarWriteState},
+        document::{
+            CalendarWriteDocument, RescheduleDocument, SkippedSessionDocument, SnapshotDocument,
+            window,
+        },
     },
 };
 use anyhow::Result;
@@ -51,6 +56,33 @@ pub(super) enum CoachCommand {
         #[arg(long)]
         schedule_id: u64,
     },
+    /// Place one library workout on a Garmin calendar date; writes to Garmin at once.
+    Schedule {
+        /// Library workout ID (`workout list` or `coach show`), not a schedule ID.
+        #[arg(long)]
+        workout_id: u64,
+        /// Garmin calendar date (YYYY-MM-DD) for the new calendar entry.
+        #[arg(long)]
+        date: Date,
+    },
+    /// Remove one imported session from the Garmin calendar; writes to Garmin at once.
+    Unschedule {
+        /// Schedule ID from `coach show`, not the workout ID. The workout stays in the library.
+        #[arg(long)]
+        schedule_id: u64,
+    },
+    /// Resolve a pending placement or removal by reading the entry back; never writes.
+    ReconcileCalendarWrite {
+        /// Journal ID of the calendar write (`id` in `coach show`).
+        #[arg(long)]
+        id: u64,
+    },
+    /// Close a pending placement or removal after checking the Garmin calendar yourself.
+    ClearCalendarWrite {
+        /// Journal ID of the calendar write (`id` in `coach show`).
+        #[arg(long)]
+        id: u64,
+    },
 }
 /// Human-readable journal line shared by the CLI and the menu.
 pub(super) fn reschedule_line(r: &Reschedule) -> String {
@@ -85,6 +117,60 @@ pub(super) fn reschedule_note(state: RescheduleState) -> &'static str {
             "Garmin no longer returns this calendar entry. Check the plan in Garmin Connect."
         }
     }
+}
+/// Human-readable calendar journal line shared by the CLI and the menu.
+pub(super) fn calendar_line(w: &CalendarWrite) -> String {
+    let what = match w.action {
+        CalendarAction::Schedule => format!("place workout {} on {}", w.workout_id, w.date),
+        CalendarAction::Unschedule => format!("remove workout {} from {}", w.workout_id, w.date),
+    };
+    format!(
+        "{} | write {} | {what} | schedule {} | requested {}",
+        calendar_label(w.state),
+        w.id,
+        w.schedule_id.map_or("unknown".into(), |v| v.to_string()),
+        w.requested_at
+    )
+}
+pub(super) fn calendar_label(state: CalendarWriteState) -> &'static str {
+    match state {
+        CalendarWriteState::Pending => "Unresolved",
+        CalendarWriteState::Applied => "Applied",
+        CalendarWriteState::NotApplied => "Not applied",
+        CalendarWriteState::Missing => "Entry missing",
+    }
+}
+pub(super) fn calendar_note(w: &CalendarWrite) -> &'static str {
+    match (w.action, w.state) {
+        (_, CalendarWriteState::Pending) => {
+            "Garmin's answer is unknown. Reconcile reads the entry back; clear it only after checking the calendar yourself."
+        }
+        (CalendarAction::Schedule, CalendarWriteState::Applied) => {
+            "Garmin returned the new entry on that date. Sync that week before trusting its snapshot."
+        }
+        (CalendarAction::Unschedule, CalendarWriteState::Applied) => {
+            "Garmin no longer returns the entry; the workout stays in the library. Sync that week before trusting its snapshot."
+        }
+        (_, CalendarWriteState::NotApplied) => "Garmin did not apply the change.",
+        (CalendarAction::Schedule, CalendarWriteState::Missing) => {
+            "Garmin acknowledged the placement but does not return the entry. Check the calendar in Garmin Connect."
+        }
+        (CalendarAction::Unschedule, CalendarWriteState::Missing) => {
+            "Garmin no longer returned this entry before the removal; nothing was sent."
+        }
+    }
+}
+fn calendar_output(output: Output, w: CalendarWrite) -> Result<()> {
+    let text = format!(
+        "{}\n{}\n{}",
+        calendar_line(&w),
+        calendar_note(&w),
+        super::workout_view::mcp_requests(w.request.as_deref())
+    );
+    output.message(
+        &json!({"calendar_write": CalendarWriteDocument::from(w)}),
+        text.trim_end(),
+    )
 }
 fn reschedule_output(output: Output, r: Reschedule) -> Result<()> {
     let text = format!(
@@ -121,6 +207,25 @@ pub(super) fn run(command: CoachCommand, settings: &Settings, output: Output) ->
             let settled = service.reconcile_reschedule(&connect()?, schedule_id, None)?;
             return reschedule_output(output, settled);
         }
+        CoachCommand::Schedule { workout_id, date } => {
+            let placed = service.schedule_workout(&connect()?, workout_id, date, None)?;
+            return calendar_output(output, placed);
+        }
+        CoachCommand::Unschedule { schedule_id } => {
+            let removed = service.unschedule_session(&connect()?, schedule_id, None)?;
+            return calendar_output(output, removed);
+        }
+        CoachCommand::ReconcileCalendarWrite { id } => {
+            let settled = service.reconcile_calendar_write(&connect()?, id)?;
+            return calendar_output(output, settled);
+        }
+        CoachCommand::ClearCalendarWrite { id } => {
+            service.clear_calendar_write(id)?;
+            return output.message(
+                &json!({"calendar_write_id":id,"calendar_write_cleared":true}),
+                "Unresolved calendar write closed as not applied. Garmin was not contacted.",
+            );
+        }
         CoachCommand::ClearReschedule { schedule_id } => {
             service.clear_reschedule(schedule_id)?;
             return output.message(
@@ -134,6 +239,12 @@ pub(super) fn run(command: CoachCommand, settings: &Settings, output: Output) ->
         .iter()
         .cloned()
         .map(|r| json!(RescheduleDocument::from(r)))
+        .collect();
+    let writes = service.coach_calendar_writes(dates)?;
+    let calendar: Vec<Value> = writes
+        .iter()
+        .cloned()
+        .map(|w| json!(CalendarWriteDocument::from(w)))
         .collect();
     match snapshot {
         Some(s) => {
@@ -166,7 +277,14 @@ pub(super) fn run(command: CoachCommand, settings: &Settings, output: Output) ->
                 );
                 lines.extend(moves.iter().map(reschedule_line));
             }
-            let mut value = json!({"status":"available","snapshot":SnapshotDocument::from(s),"reschedules":journal});
+            if !writes.is_empty() {
+                lines.push(
+                    "Journaled placements and removals in this window (not reflected until synced again):"
+                        .into(),
+                );
+                lines.extend(writes.iter().map(calendar_line));
+            }
+            let mut value = json!({"status":"available","snapshot":SnapshotDocument::from(s),"reschedules":journal,"calendar_writes":calendar});
             if let Some(skipped) = skipped {
                 let skipped: Vec<SkippedSessionDocument> =
                     skipped.into_iter().map(Into::into).collect();
@@ -175,7 +293,7 @@ pub(super) fn run(command: CoachCommand, settings: &Settings, output: Output) ->
             output.message(&value, &lines.join("\n"))
         }
         None => output.message(
-            &json!({"status":"not_synced","snapshot":null,"reschedules":journal}),
+            &json!({"status":"not_synced","snapshot":null,"reschedules":journal,"calendar_writes":calendar}),
             "This Coach window has not been imported. Run coach sync explicitly.",
         ),
     }

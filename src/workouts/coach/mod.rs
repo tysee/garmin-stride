@@ -3,9 +3,11 @@
 //! and editable library sources together; adaptation remains a model-authored, explicitly
 //! reviewed workout draft, and a move is a user-requested one-shot write, never background work.
 
+pub mod calendar;
 pub mod document;
 use super::{LibraryWorkout, WorkoutError, WorkoutService};
 use crate::health::Date;
+use calendar::{CalendarWrite, CalendarWriteState};
 
 /// Inclusive Garmin calendar window, never longer than seven days.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,6 +161,12 @@ pub trait Scheduler {
     fn entry(&self, schedule_id: u64) -> Result<Entry, WorkoutError>;
     /// Move the entry only while its remote date and workout still equal `expected`.
     fn move_entry(&self, expected: Entry, to: Date) -> Result<(), WorkoutError>;
+    /// Place a library workout on a date and return the entry Garmin created. `NotFound` means
+    /// Garmin does not know the workout; like `Rejected`, nothing was created.
+    fn schedule(&self, workout_id: u64, date: Date) -> Result<Entry, WorkoutError>;
+    /// Remove the entry only while its remote date and workout still equal `expected`;
+    /// `NotFound` when Garmin no longer returns it before the removal is sent.
+    fn unschedule(&self, expected: Entry) -> Result<(), WorkoutError>;
 }
 /// Local snapshot storage; the adapter implements the use case's atomic commit boundary.
 pub trait Repository: Send + Sync {
@@ -182,6 +190,20 @@ pub trait Repository: Send + Sync {
     fn reschedules_of(&self, schedule_id: u64) -> Result<Vec<Reschedule>, WorkoutError>;
     /// Journaled moves leaving or joining a window, newest first; bounded by the window.
     fn reschedules(&self, window: Window) -> Result<Vec<Reschedule>, WorkoutError>;
+    /// Journal a placement or removal as `pending`; `Conflict` when the same placement
+    /// (workout and date) or a removal of the same entry is already unresolved.
+    fn begin_calendar_write(&self, write: &CalendarWrite) -> Result<u64, WorkoutError>;
+    /// Record the schedule ID Garmin returned for a pending placement.
+    fn note_calendar_schedule_id(&self, id: u64, schedule_id: u64) -> Result<(), WorkoutError>;
+    /// Close one pending calendar write with its terminal state.
+    fn finish_calendar_write(&self, id: u64, state: CalendarWriteState)
+    -> Result<(), WorkoutError>;
+    /// One journaled calendar write by journal ID.
+    fn calendar_write(&self, id: u64) -> Result<Option<CalendarWrite>, WorkoutError>;
+    /// Journaled calendar writes dated inside a window, newest first; bounded.
+    fn calendar_writes(&self, window: Window) -> Result<Vec<CalendarWrite>, WorkoutError>;
+    /// Whether a removal of this entry is still unresolved.
+    fn pending_unschedule(&self, schedule_id: u64) -> Result<bool, WorkoutError>;
 }
 impl WorkoutService {
     /// Explicitly import Coach context and sources; a failed fetch cannot replace local data.
@@ -276,6 +298,11 @@ impl WorkoutService {
         if session.date == to {
             return Err(WorkoutError::InvalidInput(
                 "the session is already scheduled on that date",
+            ));
+        }
+        if self.repository.pending_unschedule(schedule_id)? {
+            return Err(WorkoutError::InvalidInput(
+                "this session has an unresolved removal; reconcile or clear it first",
             ));
         }
         let mut reschedule = Reschedule {

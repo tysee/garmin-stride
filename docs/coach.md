@@ -86,6 +86,52 @@ Over MCP the granted assistant may call `reschedule_coach_session_v1` and
 `reconcile_coach_reschedule_v1` with your quoted instruction, after you asked for that
 exact move in the conversation. Closing an unresolved move stays a CLI/menu action.
 
+## Place a library workout on a date or remove a session
+
+A move only works for a session that is already on the calendar. To lay out weeks a
+plan has not filled yet, or to add standalone cardio days, place a library workout on
+a date; to drop a session, remove its calendar entry.
+
+```sh
+stride workout list --standalone        # or coach show: the workout ID column
+stride coach schedule --workout-id WORKOUT_ID --date 2026-11-04
+stride coach unschedule --schedule-id SCHEDULE_ID
+stride coach show --start 2026-11-02 --end 2026-11-08
+stride coach sync --start 2026-11-02 --end 2026-11-08
+```
+
+The two commands take different IDs. `schedule` takes a library **workout ID** (a
+standalone workout or one belonging to a plan; it must be in the local library) and
+creates a new calendar entry; Garmin answers with its new schedule ID. `unschedule`
+takes the **schedule ID** of one session in an imported week (`coach show`) and removes
+only that calendar entry; the workout stays in the library. Passing a schedule ID to
+`schedule`, or a workout ID to `unschedule`, is refused before Garmin is contacted.
+
+Both are journaled before Garmin is contacted and sent once. `schedule` posts the date
+for the workout, then reads the new entry back. `unschedule` re-reads the entry, refuses
+to continue if its date or workout differs from the local snapshot (sync that week and
+decide again), deletes it and reads it back. The journal row ends as `applied`,
+`not_applied` (Garmin refused with HTTP 4xx, does not know the workout, or the entry
+changed) or `missing` (the entry was already gone, or Garmin does not return a placement
+it acknowledged). An unknown outcome stays `pending` and blocks the same placement or
+removal: run `stride coach reconcile-calendar-write --id WRITE_ID`, which only reads
+Garmin, or `stride coach clear-calendar-write --id WRITE_ID` after you checked the
+calendar yourself. A placement whose answer never arrived has no schedule ID to read
+back, so only clearing closes it. A pending removal also blocks moving that session.
+Nothing is retried automatically, and several dates are several separate requests.
+
+Local snapshots are not rewritten: sync the affected week before trusting it again.
+`coach show` and `get_coach_v1` list the journaled placements and removals dated in a
+window (`calendar_writes`) beside its snapshot. In the terminal, **Coach → Schedule
+workout** places a workout after a review of the workout, plan and date; a session's
+**Unschedule** removes it after the same kind of review; **Calendar writes** lists the
+week's journal and settles an unresolved row.
+
+Over MCP the granted assistant may call `schedule_workout_v1` and
+`unschedule_workout_v1` with your quoted instruction, after you asked for that exact
+workout and date, or that exact session, in the conversation. Reconciling and closing
+an unresolved placement or removal stays a CLI/menu action.
+
 ## Supported behavior and limits
 
 The terminal Training section separates **Workouts** (standalone library entries)
@@ -119,8 +165,8 @@ absolute kilograms, benchmark percentages and relative load labels are exclusive
 Changing a relative label to kilograms must be an explicit proposal, never an
 inferred conversion. The source plan ID is retained and checked on read-back.
 
-Stride edits one scheduled workout definition at a time and moves one scheduled session
-at a time; it does not change Coach preferences, shift the rest of a plan or replace
+Stride edits one scheduled workout definition at a time, and moves, places or removes
+one calendar entry at a time; it does not change Coach preferences, shift the rest of a plan or replace
 Garmin's adaptive algorithm. Repeated
 sessions referencing the same workout ID share that definition. The agent must
 show the affected IDs/dates before saving. Refresh the Coach snapshot after a save

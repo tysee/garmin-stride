@@ -24,8 +24,8 @@ claude mcp add --transport stdio garmin-stride -- \
 
 Rebuild with `mise exec -- cargo build --release --locked --bin stride` after source changes
 and reconnect the server in your client. Use the same config for sync and MCP so new imports are visible.
-The current catalogue has 39 tools, including `get_coach_v1`, `sync_coach_v1` and
-`reschedule_coach_session_v1`.
+The current catalogue has 41 tools, including `get_coach_v1`, `sync_coach_v1`,
+`reschedule_coach_session_v1`, `schedule_workout_v1` and `unschedule_workout_v1`.
 If an existing Codex connection still shows 34, reconnect `garmin-stride` in the
 client's MCP settings to reload its tool definitions. Verify both Coach tools are
 available; `get_capabilities_v1` alone checks the running server, not the client's
@@ -167,13 +167,16 @@ stride users allow-garmin-writes owner   # undo with: stride users deny-garmin-w
 
 Over local stdio, where there is no registry, set `stdio_garmin_writes = true` under
 `[runtime]` in that profile's config instead. The grant enables the explicit
-sync/refresh tools described here, including `sync_coach_v1`, and these eight Garmin operations:
+sync/refresh tools described here, including `sync_coach_v1`, and these ten Garmin operations:
 `save_workout_draft_to_garmin_v1`, `reconcile_workout_draft_v1`,
 `send_workout_to_device_v1`, `list_garmin_devices_v1`,
 `save_benchmark_draft_to_garmin_v1`, `reconcile_benchmark_draft_v1`,
-`reschedule_coach_session_v1` and `reconcile_coach_reschedule_v1`. Without the
-grant they answer "not enabled" and contact nothing. A Coach move takes the schedule
-ID from `get_coach_v1` and one new Garmin calendar date; see [Coach](coach.md).
+`reschedule_coach_session_v1`, `reconcile_coach_reschedule_v1`, `schedule_workout_v1`
+and `unschedule_workout_v1`. Without the grant they answer "not enabled" and contact
+nothing. A Coach move takes the schedule ID from `get_coach_v1` and one new Garmin
+calendar date. Placing a workout takes a library **workout ID** (standalone or
+plan-linked) and one date; removing a session takes its **schedule ID**. Mixing the two
+is refused before Garmin is contacted; see [Coach](coach.md).
 
 Every write takes a `user_request`: your instruction, quoted by the assistant
 (1 to 1000 bytes, no control characters). Stride cannot check that you really said
