@@ -659,3 +659,123 @@ fn coach_session_reschedule_reviews_confirms_and_shows_the_journal() -> Result<(
     ensure!(shown["snapshot"]["sessions"][0]["date"] == "2026-10-27");
     Ok(())
 }
+
+#[test]
+fn coach_menu_places_a_workout_and_removes_a_session_after_review() -> Result<()> {
+    use crate::coach::{PLANS, WEEK, plans, schedule, workout};
+    let f = Fixture::new()?;
+    f.init()?;
+    let original = workout();
+    let entry = |id: u64, date: &str| {
+        json!({"workoutScheduleId":id,"calendarDate":date,"ownerId":5,
+            "workout":{"workoutId":777,"workoutName":"Push Day","trainingPlanId":42},"associatedActivityId":null})
+        .to_string()
+    };
+    let g = Server::start(vec![
+        ("GET", PLANS, 200, plans()),
+        ("GET", WEEK, 200, schedule(&original)),
+        (
+            "GET",
+            "/workout-service/workout/777",
+            200,
+            original.to_string(),
+        ),
+        (
+            "POST",
+            "/workout-service/schedule/777",
+            200,
+            json!({"workoutScheduleId":1234,"calendarDate":"2026-10-30"}).to_string(),
+        ),
+        (
+            "GET",
+            "/workout-service/schedule/1234",
+            200,
+            entry(1234, "2026-10-30"),
+        ),
+        (
+            "GET",
+            "/workout-service/schedule/99",
+            200,
+            entry(99, "2026-10-27"),
+        ),
+        ("DELETE", "/workout-service/schedule/99", 200, "".into()),
+        (
+            "GET",
+            "/workout-service/schedule/99",
+            404,
+            json!({"message":"gone"}).to_string(),
+        ),
+    ])?;
+    configure_connect(&f, &g.base)?;
+    std::fs::write(
+        &f.config,
+        std::fs::read_to_string(&f.config)?
+            .replace("request_interval_ms = 1000", "request_interval_ms = 1"),
+    )?;
+    ensure!(
+        f.command()
+            .args([
+                "coach",
+                "sync",
+                "--start",
+                "2026-10-26",
+                "--end",
+                "2026-11-01"
+            ])
+            .output()?
+            .status
+            .success()
+    );
+    let mut ui = Session::start(&f, 100, 24, false)?;
+    ui.until("Search actions")?;
+    ui.search("Coach")?;
+    ui.until("Sync this week")?;
+    ui.search("Choose week")?;
+    ui.until("Garmin calendar date")?;
+    ui.send(b"2026-10-27\r")?;
+    ui.until("Coach week")?;
+    ui.search("Schedule workout")?;
+    ui.until("Library workout ID")?;
+    ui.send(b"777\r")?;
+    ui.until("this week: 2026-10-26 to 2026-11-01")?;
+    ui.send(b"2026-10-30\r")?;
+    ui.until("Place Push Day on 2026-10-30 in Garmin?")?;
+    confirm(&mut ui)?;
+    ui.until("Schedule result")?;
+    ui.until("Applied | write 1")?;
+    ui.send(b"\x1b")?;
+    ui.until("> Schedule workout")?;
+    ui.send(b"\x1b")?;
+    ui.until("Coach week")?;
+    ui.search("Push Day")?;
+    ui.until("Workout steps")?;
+    ui.search("Unschedule")?;
+    ui.until("Remove Push Day on 2026-10-27 from the Garmin calendar?")?;
+    confirm(&mut ui)?;
+    ui.until("Unschedule result")?;
+    ui.until("Applied | write 2")?;
+    ui.send(b"\x1b")?;
+    ui.until("> Unschedule")?;
+    ui.send(b"\x1b")?;
+    ui.until("Workout steps")?;
+    ui.send(b"\x1b")?;
+    ui.until("Esc clear")?;
+    ui.send(b"\x1b")?;
+    ui.until("Sync this week")?;
+    ui.search("Calendar writes")?;
+    ui.until("Remove 2026-10-27")?;
+    ui.exit()?;
+    let writes = g
+        .writes
+        .lock()
+        .map_err(|_| anyhow::anyhow!("write mutex"))?
+        .clone();
+    assert_eq!(
+        writes,
+        vec![
+            json!({"date":"2026-10-30"}),
+            json!({"DELETE":"/workout-service/schedule/99"})
+        ]
+    );
+    g.finish()
+}

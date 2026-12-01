@@ -5,6 +5,7 @@
 
 use super::{
     Repository, Reschedule, RescheduleState, Session, Snapshot, Window,
+    calendar::{CalendarAction, CalendarWrite, CalendarWriteState},
     document::{SessionDocument, SnapshotDocument},
 };
 use crate::workouts::sqlite::{changed, put_workout, sql_id, storage};
@@ -40,6 +41,36 @@ fn reschedule(row: &Row<'_>) -> rusqlite::Result<Reschedule> {
             )
         })?,
         requested_at: text(6)?,
+        request: row.get(7)?,
+    })
+}
+
+const CALENDAR_COLUMNS: &str =
+    "id,action,workout_id,schedule_id,calendar_date,state,requested_at,mcp_request";
+
+fn calendar_write(row: &Row<'_>) -> rusqlite::Result<CalendarWrite> {
+    let invalid = |index: usize, what: &str| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            what.to_owned().into(),
+        )
+    };
+    let action: String = row.get(1)?;
+    let date: String = row.get(4)?;
+    let state: String = row.get(5)?;
+    Ok(CalendarWrite {
+        id: row.get::<_, i64>(0)? as u64,
+        action: CalendarAction::parse(&action)
+            .ok_or_else(|| invalid(1, "unknown Coach calendar action"))?,
+        workout_id: row.get::<_, i64>(2)? as u64,
+        schedule_id: row.get::<_, Option<i64>>(3)?.map(|v| v as u64),
+        date: date
+            .parse()
+            .map_err(|_| invalid(4, "invalid journaled Coach date"))?,
+        state: CalendarWriteState::parse(&state)
+            .ok_or_else(|| invalid(5, "unknown Coach calendar write state"))?,
+        requested_at: row.get(6)?,
         request: row.get(7)?,
     })
 }
@@ -166,5 +197,85 @@ impl Repository for SqliteWorkouts {
             )
             .map_err(storage)?;
         rows.collect::<Result<_, _>>().map_err(storage)
+    }
+    fn begin_calendar_write(&self, w: &CalendarWrite) -> Result<u64, WorkoutError> {
+        let db = self.connection(true).map_err(storage)?;
+        let inserted = db
+            .execute(
+                "INSERT INTO coach_calendar_writes(action,workout_id,schedule_id,calendar_date,state,requested_at,mcp_request) VALUES(?1,?2,?3,?4,'pending',?5,?6) ON CONFLICT DO NOTHING",
+                params![
+                    w.action.as_str(),
+                    sql_id(w.workout_id)?,
+                    w.schedule_id.map(sql_id).transpose()?,
+                    w.date.to_string(),
+                    w.requested_at,
+                    w.request
+                ],
+            )
+            .map_err(storage)?;
+        changed(inserted)?;
+        Ok(db.last_insert_rowid() as u64)
+    }
+    fn note_calendar_schedule_id(&self, id: u64, schedule_id: u64) -> Result<(), WorkoutError> {
+        changed(
+            self.connection(true)
+                .map_err(storage)?
+                .execute(
+                    "UPDATE coach_calendar_writes SET schedule_id=?2 WHERE id=?1 AND state='pending' AND action='schedule'",
+                    params![sql_id(id)?, sql_id(schedule_id)?],
+                )
+                .map_err(storage)?,
+        )
+    }
+    fn finish_calendar_write(
+        &self,
+        id: u64,
+        state: CalendarWriteState,
+    ) -> Result<(), WorkoutError> {
+        changed(
+            self.connection(true)
+                .map_err(storage)?
+                .execute(
+                    "UPDATE coach_calendar_writes SET state=?2 WHERE id=?1 AND state='pending'",
+                    params![sql_id(id)?, state.as_str()],
+                )
+                .map_err(storage)?,
+        )
+    }
+    fn calendar_write(&self, id: u64) -> Result<Option<CalendarWrite>, WorkoutError> {
+        self.connection(false)
+            .map_err(storage)?
+            .query_row(
+                &format!("SELECT {CALENDAR_COLUMNS} FROM coach_calendar_writes WHERE id=?1"),
+                params![sql_id(id)?],
+                calendar_write,
+            )
+            .optional()
+            .map_err(storage)
+    }
+    fn calendar_writes(&self, window: Window) -> Result<Vec<CalendarWrite>, WorkoutError> {
+        let db = self.connection(false).map_err(storage)?;
+        let mut query = db
+            .prepare(&format!(
+                "SELECT {CALENDAR_COLUMNS} FROM coach_calendar_writes WHERE calendar_date BETWEEN ?1 AND ?2 ORDER BY id DESC LIMIT 100"
+            ))
+            .map_err(storage)?;
+        let rows = query
+            .query_map(
+                params![window.start.to_string(), window.end.to_string()],
+                calendar_write,
+            )
+            .map_err(storage)?;
+        rows.collect::<Result<_, _>>().map_err(storage)
+    }
+    fn pending_unschedule(&self, schedule_id: u64) -> Result<bool, WorkoutError> {
+        self.connection(false)
+            .map_err(storage)?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM coach_calendar_writes WHERE schedule_id=?1 AND action='unschedule' AND state='pending')",
+                params![sql_id(schedule_id)?],
+                |r| r.get(0),
+            )
+            .map_err(storage)
     }
 }

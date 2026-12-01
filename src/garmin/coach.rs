@@ -3,6 +3,8 @@
 //! supply revisions used by existing conflict-checked writes; calendar payloads never
 //! substitute for the workout endpoint's source identity. A move re-reads the entry, sends
 //! Garmin's own object back with only the date and workout identity set, and never retries.
+//! Placing a library workout POSTs its workout ID with a date; removing one entry re-reads it
+//! by schedule ID and DELETEs it only while it still matches. Neither is ever retried.
 
 use super::{ConnectApi, connect::upstream};
 use crate::{
@@ -121,7 +123,9 @@ impl ConnectApi {
             })
             .collect()
     }
-    fn coach_sessions(&self, window: Window, plans: &[Plan]) -> Result<Vec<Session>> {
+    /// Sessions of one window. A plan ID Garmin's plan list lacks is left to the import use
+    /// case, which skips that session with a warning instead of failing the week.
+    fn coach_sessions(&self, window: Window) -> Result<Vec<Session>> {
         let rows: Vec<Scheduled> = self.http.json(
             Method::GET,
             "/workout-service/schedule/workoutScheduleByPeriod",
@@ -155,12 +159,6 @@ impl ConnectApi {
                 workout.coach_plan_id == row.workout.training_plan_id,
                 "Coach workout plan changed during import"
             );
-            if let Some(plan) = workout.coach_plan_id {
-                ensure!(
-                    plans.iter().any(|p| p.id == plan),
-                    "Coach session references an unavailable plan"
-                );
-            }
             if let Some(activity) = row.associated_activity_id {
                 id(activity)?;
             }
@@ -176,7 +174,7 @@ impl ConnectApi {
     }
     fn read_coach(&self, window: Window) -> Result<Snapshot> {
         let plans = self.coach_plans()?;
-        let sessions = self.coach_sessions(window, &plans)?;
+        let sessions = self.coach_sessions(window)?;
         Ok(Snapshot {
             window,
             synced_at: chrono::Utc::now().to_rfc3339(),
@@ -192,7 +190,7 @@ impl Gateway for ConnectApi {
     }
 }
 
-// --- calendar entry moves ---
+// --- calendar entry moves, placements and removals ---
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -225,8 +223,10 @@ fn retarget(mut value: Value, to: Date, workout_id: u64) -> Result<Value> {
     Ok(value)
 }
 impl ConnectApi {
-    fn schedule_path(schedule_id: u64) -> String {
-        format!("/workout-service/schedule/{schedule_id}")
+    /// `/workout-service/schedule/{id}`: a schedule ID for GET/PUT/DELETE, but the library
+    /// workout ID for the POST that places a workout.
+    fn schedule_path(id: u64) -> String {
+        format!("/workout-service/schedule/{id}")
     }
     fn read_entry(&self, schedule_id: u64) -> Result<(Value, Entry), WorkoutError> {
         let value: Value = self
@@ -240,7 +240,55 @@ impl ConnectApi {
         Ok((value, entry))
     }
 }
+/// Garmin's answer to placing a workout: the new entry's identity and date.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Created {
+    workout_schedule_id: u64,
+    calendar_date: String,
+}
+fn created_entry(body: &[u8], workout_id: u64) -> Result<Entry> {
+    let created: Created =
+        serde_json::from_slice(body).context("unexpected Garmin calendar placement response")?;
+    Ok(Entry {
+        schedule_id: id(created.workout_schedule_id)?,
+        date: date(&created.calendar_date)?,
+        workout_id,
+    })
+}
 impl Scheduler for ConnectApi {
+    fn schedule(&self, workout_id: u64, date: Date) -> Result<Entry, WorkoutError> {
+        // POST takes the library workout ID; the response names the new schedule ID.
+        let body = self
+            .http
+            .request(
+                Method::POST,
+                &Self::schedule_path(workout_id),
+                &[],
+                Some(&json!({"date": date.to_string()})),
+            )
+            .map_err(|error| match upstream(error) {
+                WorkoutError::Rejected(404) => WorkoutError::NotFound,
+                other => other,
+            })?;
+        // Garmin accepted the write; an unreadable answer leaves the outcome uncertain.
+        created_entry(&body, workout_id).map_err(|error| WorkoutError::Upstream(error.to_string()))
+    }
+    fn unschedule(&self, expected: Entry) -> Result<(), WorkoutError> {
+        let (_, current) = self.read_entry(expected.schedule_id)?;
+        if current != expected {
+            return Err(WorkoutError::Conflict);
+        }
+        self.http
+            .request(
+                Method::DELETE,
+                &Self::schedule_path(expected.schedule_id),
+                &[],
+                None,
+            )
+            .map_err(upstream)?;
+        Ok(())
+    }
     fn entry(&self, schedule_id: u64) -> Result<Entry, WorkoutError> {
         self.read_entry(schedule_id).map(|(_, entry)| entry)
     }
@@ -280,6 +328,23 @@ mod tests {
         let mut undated = entry();
         undated["calendarDate"] = json!("31/10/2026");
         assert!(entry_of(&undated, 99).is_err());
+        Ok(())
+    }
+    #[test]
+    fn placement_response_yields_the_new_schedule_identity() -> Result<()> {
+        let body = br#"{"workoutScheduleId":1234,"calendarDate":"2026-12-08","workout":{"workoutId":777},"ownerId":5}"#;
+        let entry = created_entry(body, 777)?;
+        assert_eq!(entry.schedule_id, 1234);
+        assert_eq!(entry.date.to_string(), "2026-12-08");
+        assert_eq!(entry.workout_id, 777);
+        assert!(created_entry(b"{}", 777).is_err());
+        assert!(
+            created_entry(
+                br#"{"workoutScheduleId":0,"calendarDate":"2026-12-08"}"#,
+                777
+            )
+            .is_err()
+        );
         Ok(())
     }
     #[test]

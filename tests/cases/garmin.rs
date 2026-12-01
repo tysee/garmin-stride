@@ -234,6 +234,12 @@ fn respond(
             );
         }
     }
+    if method == "DELETE" && path.starts_with("/workout-service/") {
+        writes
+            .lock()
+            .map_err(|_| anyhow::anyhow!("request recorder poisoned"))?
+            .push(json!({"DELETE": path}));
+    }
     if matches!(method, "POST" | "PUT") && path.starts_with("/workout-service/") {
         writes
             .lock()

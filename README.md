@@ -28,7 +28,7 @@ Open it with `stride` or, in the development container, `mise run container:menu
 | Activity history | Import, search and browse completed sessions and recorded strength sets |
 | Health and recovery | Sleep, heart rate, HRV, Body Battery, SpO₂, weight, daily summary and readiness |
 | Standalone workouts | Browse reusable workouts; draft, review, save and request watch delivery |
-| Garmin Coach | Read plans and weekly schedules; review explained changes to individual workouts |
+| Garmin Coach | Read plans and weekly schedules; review explained changes to individual workouts; move, place or remove single sessions |
 | Strength benchmarks | Inspect exact exercise evidence and review proposed 1RM updates |
 | AI access | Local stdio or authenticated HTTP MCP, with separate permission for Garmin operations |
 

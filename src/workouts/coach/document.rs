@@ -1,7 +1,7 @@
 //! src/workouts/coach/document.rs defines the v1 Coach snapshot transport and storage contract.
 //! Conversion keeps Garmin DTOs outside the domain and returns local workout revisions for edits.
 
-use super::{Plan, Reschedule, Session, Snapshot, Window};
+use super::{Plan, Reschedule, Session, SkippedSession, Snapshot, Window, calendar::CalendarWrite};
 use crate::workouts::{WorkoutError, document::LibraryDocument};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,27 @@ pub struct SessionDocument {
     pub associated_activity_id: Option<String>,
     pub estimated_seconds: Option<u32>,
 }
+/// A session an import left out because Garmin returned no plan for its plan ID.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkippedSessionDocument {
+    pub schedule_id: u64,
+    pub date: String,
+    pub workout_id: u64,
+    pub plan_id: u64,
+    pub reason: String,
+}
+impl From<SkippedSession> for SkippedSessionDocument {
+    fn from(s: SkippedSession) -> Self {
+        Self {
+            schedule_id: s.schedule_id,
+            date: s.date.to_string(),
+            workout_id: s.workout_id,
+            plan_id: s.plan_id,
+            reason: "plan_unavailable".into(),
+        }
+    }
+}
 /// One journaled move as CLI and MCP report it; dates are Garmin calendar dates.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +82,33 @@ impl From<Reschedule> for RescheduleDocument {
             state: r.state.as_str().into(),
             requested_at: r.requested_at,
             mcp_request: r.request,
+        }
+    }
+}
+/// One journaled placement or removal as CLI and MCP report it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarWriteDocument {
+    pub id: u64,
+    pub action: String,
+    pub workout_id: u64,
+    pub schedule_id: Option<u64>,
+    pub date: String,
+    pub state: String,
+    pub requested_at: String,
+    pub mcp_request: Option<String>,
+}
+impl From<CalendarWrite> for CalendarWriteDocument {
+    fn from(w: CalendarWrite) -> Self {
+        Self {
+            id: w.id,
+            action: w.action.as_str().into(),
+            workout_id: w.workout_id,
+            schedule_id: w.schedule_id,
+            date: w.date.to_string(),
+            state: w.state.as_str().into(),
+            requested_at: w.requested_at,
+            mcp_request: w.request,
         }
     }
 }

@@ -75,6 +75,9 @@ tools through mise. Do not install tools or dependencies without authorization.
   storage ports; Garmin DTOs stay in `src/garmin/coach.rs`. Coach snapshots and their
   workout library entries commit atomically. Imports cover at most seven Garmin
   calendar days and 100 plans/sessions. Failed imports retain previous snapshots.
+  A snapshot keeps plans overlapping its window and plans its sessions reference (a
+  session moved past its plan's end); a session whose plan Garmin no longer returns is
+  skipped and reported (`skipped_sessions`), never failing the rest of the week.
   Coach uses Garmin as the schedule interface and the external model as the proposal
   author; never performs autonomous adaptation. Source-linked Coach drafts require
   an explanation. Relative strength load and minimum repetitions are preserved;
@@ -89,7 +92,11 @@ tools through mise. Do not install tools or dependencies without authorization.
   move and how far; Stride enforces no date policy beyond distinct valid dates. Shifting
   the rest of a plan, Coach preferences and the adaptive algorithm remain outside this
   scope. A moved session leaves both affected local windows stale until they are synced
-  again. Repeated schedule entries may share a workout definition. The terminal
+  again. A library workout can be placed on a date (POST by workout ID, read back by the
+  returned schedule ID) and one imported session removed (compare-and-set GET, DELETE by
+  schedule ID, read back) under the same rules, journaled in `coach_calendar_writes`
+  (`pending` → `applied`/`not_applied`/`missing`); IDs are never interchangeable, a
+  pending removal blocks a move of that entry, and reconcile (GET only) and clear stay CLI/menu. Repeated schedule entries may share a workout definition. The terminal
   separates standalone Workouts from Coach weeks; navigation is local and only
   explicit Sync contacts Garmin. The initial week is labelled as UTC; users can
   choose the dates in Garmin calendar terms. The standalone library filter has a
@@ -161,7 +168,7 @@ tools through mise. Do not install tools or dependencies without authorization.
   local history with an explicit last-successful-sync timestamp. Sync is a bounded
   one-shot operation with no background polling. MCP contacts Garmin only through the
   granted tools (sync, refresh, save, reconcile, send, device list, Coach reschedule and its
-  reconcile) under the same authenticated
+  reconcile, Coach schedule and unschedule) under the same authenticated
   profile: one Garmin operation per process at a time, on a dedicated thread outside the
   blocking pool that outlives the HTTP request timeout, never automatically and never on
   retry; the draft state and local delivery journal are the source of truth after a timeout.

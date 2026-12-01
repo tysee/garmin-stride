@@ -3,9 +3,11 @@
 //! and editable library sources together; adaptation remains a model-authored, explicitly
 //! reviewed workout draft, and a move is a user-requested one-shot write, never background work.
 
+pub mod calendar;
 pub mod document;
 use super::{LibraryWorkout, WorkoutError, WorkoutService};
 use crate::health::Date;
+use calendar::{CalendarWrite, CalendarWriteState};
 
 /// Inclusive Garmin calendar window, never longer than seven days.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +56,8 @@ impl Window {
         ))
     }
 }
-/// Metadata of a plan active at some point in the requested window.
+/// Metadata of a plan active at some point in the requested window, or referenced by one of
+/// its sessions (a session moved past the plan's end keeps its plan).
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub id: u64,
@@ -80,6 +83,20 @@ pub struct Snapshot {
     pub synced_at: String,
     pub plans: Vec<Plan>,
     pub sessions: Vec<Session>,
+}
+/// A calendar session left out of an import because Garmin returned no plan for its plan ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkippedSession {
+    pub schedule_id: u64,
+    pub date: Date,
+    pub workout_id: u64,
+    pub plan_id: u64,
+}
+/// One committed import and the sessions it had to leave out, reported to the caller.
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub snapshot: Snapshot,
+    pub skipped: Vec<SkippedSession>,
 }
 /// Where one explicit move stands; only `moving` is unresolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +161,12 @@ pub trait Scheduler {
     fn entry(&self, schedule_id: u64) -> Result<Entry, WorkoutError>;
     /// Move the entry only while its remote date and workout still equal `expected`.
     fn move_entry(&self, expected: Entry, to: Date) -> Result<(), WorkoutError>;
+    /// Place a library workout on a date and return the entry Garmin created. `NotFound` means
+    /// Garmin does not know the workout; like `Rejected`, nothing was created.
+    fn schedule(&self, workout_id: u64, date: Date) -> Result<Entry, WorkoutError>;
+    /// Remove the entry only while its remote date and workout still equal `expected`;
+    /// `NotFound` when Garmin no longer returns it before the removal is sent.
+    fn unschedule(&self, expected: Entry) -> Result<(), WorkoutError>;
 }
 /// Local snapshot storage; the adapter implements the use case's atomic commit boundary.
 pub trait Repository: Send + Sync {
@@ -167,14 +190,30 @@ pub trait Repository: Send + Sync {
     fn reschedules_of(&self, schedule_id: u64) -> Result<Vec<Reschedule>, WorkoutError>;
     /// Journaled moves leaving or joining a window, newest first; bounded by the window.
     fn reschedules(&self, window: Window) -> Result<Vec<Reschedule>, WorkoutError>;
+    /// Journal a placement or removal as `pending`; `Conflict` when the same placement
+    /// (workout and date) or a removal of the same entry is already unresolved.
+    fn begin_calendar_write(&self, write: &CalendarWrite) -> Result<u64, WorkoutError>;
+    /// Record the schedule ID Garmin returned for a pending placement.
+    fn note_calendar_schedule_id(&self, id: u64, schedule_id: u64) -> Result<(), WorkoutError>;
+    /// Close one pending calendar write with its terminal state.
+    fn finish_calendar_write(&self, id: u64, state: CalendarWriteState)
+    -> Result<(), WorkoutError>;
+    /// One journaled calendar write by journal ID.
+    fn calendar_write(&self, id: u64) -> Result<Option<CalendarWrite>, WorkoutError>;
+    /// Journaled calendar writes dated inside a window, newest first; bounded.
+    fn calendar_writes(&self, window: Window) -> Result<Vec<CalendarWrite>, WorkoutError>;
+    /// Whether a removal of this entry is still unresolved.
+    fn pending_unschedule(&self, schedule_id: u64) -> Result<bool, WorkoutError>;
 }
 impl WorkoutService {
     /// Explicitly import Coach context and sources; a failed fetch cannot replace local data.
+    /// Plans overlapping the window and plans its sessions reference are kept; a session whose
+    /// plan Garmin did not return is skipped and reported instead of failing the whole import.
     pub fn sync_coach(
         &self,
         gateway: &dyn Gateway,
         window: Window,
-    ) -> Result<Snapshot, WorkoutError> {
+    ) -> Result<Import, WorkoutError> {
         let snapshot = gateway.fetch(window)?;
         if snapshot.window != window || snapshot.plans.len() > 100 || snapshot.sessions.len() > 100
         {
@@ -182,23 +221,47 @@ impl WorkoutService {
                 "Coach response exceeds requested bounds",
             ));
         }
+        let known = |id: u64| snapshot.plans.iter().any(|p| p.id == id);
+        let (sessions, orphans): (Vec<_>, Vec<_>) = snapshot
+            .sessions
+            .iter()
+            .cloned()
+            .partition(|s| s.workout.coach_plan_id.is_none_or(known));
+        let skipped: Vec<SkippedSession> = orphans
+            .iter()
+            .filter_map(|s| {
+                Some(SkippedSession {
+                    schedule_id: s.schedule_id,
+                    date: s.date,
+                    workout_id: s.workout.id,
+                    plan_id: s.workout.coach_plan_id?,
+                })
+            })
+            .collect();
+        for s in &skipped {
+            tracing::warn!(
+                schedule_id = s.schedule_id,
+                plan_id = s.plan_id,
+                "Coach session skipped: Garmin returned no plan for it"
+            );
+        }
         let plans = snapshot
             .plans
             .into_iter()
-            .filter(|p| p.start <= window.end && p.end >= window.start)
+            .filter(|p| {
+                (p.start <= window.end && p.end >= window.start)
+                    || sessions
+                        .iter()
+                        .any(|s| s.workout.coach_plan_id == Some(p.id))
+            })
             .collect();
-        let snapshot = Snapshot { plans, ..snapshot };
-        if snapshot.sessions.iter().any(|s| {
-            s.workout
-                .coach_plan_id
-                .is_some_and(|id| !snapshot.plans.iter().any(|p| p.id == id))
-        }) {
-            return Err(WorkoutError::InvalidInput(
-                "Coach session has no plan in the requested window",
-            ));
-        }
+        let snapshot = Snapshot {
+            plans,
+            sessions,
+            ..snapshot
+        };
         self.repository.put_coach(&snapshot)?;
-        Ok(snapshot)
+        Ok(Import { snapshot, skipped })
     }
     /// Read the exact previously imported local window without contacting Garmin.
     pub fn coach(&self, window: Window) -> Result<Option<Snapshot>, WorkoutError> {
@@ -235,6 +298,11 @@ impl WorkoutService {
         if session.date == to {
             return Err(WorkoutError::InvalidInput(
                 "the session is already scheduled on that date",
+            ));
+        }
+        if self.repository.pending_unschedule(schedule_id)? {
+            return Err(WorkoutError::InvalidInput(
+                "this session has an unresolved removal; reconcile or clear it first",
             ));
         }
         let mut reschedule = Reschedule {
