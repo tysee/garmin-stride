@@ -121,7 +121,9 @@ impl ConnectApi {
             })
             .collect()
     }
-    fn coach_sessions(&self, window: Window, plans: &[Plan]) -> Result<Vec<Session>> {
+    /// Sessions of one window. A plan ID Garmin's plan list lacks is left to the import use
+    /// case, which skips that session with a warning instead of failing the week.
+    fn coach_sessions(&self, window: Window) -> Result<Vec<Session>> {
         let rows: Vec<Scheduled> = self.http.json(
             Method::GET,
             "/workout-service/schedule/workoutScheduleByPeriod",
@@ -155,12 +157,6 @@ impl ConnectApi {
                 workout.coach_plan_id == row.workout.training_plan_id,
                 "Coach workout plan changed during import"
             );
-            if let Some(plan) = workout.coach_plan_id {
-                ensure!(
-                    plans.iter().any(|p| p.id == plan),
-                    "Coach session references an unavailable plan"
-                );
-            }
             if let Some(activity) = row.associated_activity_id {
                 id(activity)?;
             }
@@ -176,7 +172,7 @@ impl ConnectApi {
     }
     fn read_coach(&self, window: Window) -> Result<Snapshot> {
         let plans = self.coach_plans()?;
-        let sessions = self.coach_sessions(window, &plans)?;
+        let sessions = self.coach_sessions(window)?;
         Ok(Snapshot {
             window,
             synced_at: chrono::Utc::now().to_rfc3339(),

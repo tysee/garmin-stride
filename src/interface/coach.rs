@@ -9,7 +9,7 @@ use crate::{
     health::Date,
     workouts::coach::{
         Reschedule, RescheduleState,
-        document::{RescheduleDocument, SnapshotDocument, window},
+        document::{RescheduleDocument, SkippedSessionDocument, SnapshotDocument, window},
     },
 };
 use anyhow::Result;
@@ -103,14 +103,15 @@ fn reschedule_output(output: Output, r: Reschedule) -> Result<()> {
 pub(super) fn run(command: CoachCommand, settings: &Settings, output: Output) -> Result<()> {
     let service = service(settings)?;
     let connect = || ConnectApi::connect(&settings.garmin, &settings.garmin_auth);
-    let (snapshot, dates) = match command {
+    let (snapshot, skipped, dates) = match command {
         CoachCommand::Sync { start, end } => {
             let dates = window(&start, &end)?;
-            (Some(service.sync_coach(&connect()?, dates)?), dates)
+            let import = service.sync_coach(&connect()?, dates)?;
+            (Some(import.snapshot), Some(import.skipped), dates)
         }
         CoachCommand::Show { start, end } => {
             let dates = window(&start, &end)?;
-            (service.coach(dates)?, dates)
+            (service.coach(dates)?, None, dates)
         }
         CoachCommand::Reschedule { schedule_id, date } => {
             let moved = service.reschedule(&connect()?, schedule_id, date, None)?;
@@ -152,6 +153,12 @@ pub(super) fn run(command: CoachCommand, settings: &Settings, output: Output) ->
                     row.date, row.workout.name, row.workout.id, row.schedule_id
                 ));
             }
+            for row in skipped.iter().flatten() {
+                lines.push(format!(
+                    "Skipped {} | workout {} | schedule {} | plan {} is not returned by Garmin",
+                    row.date, row.workout_id, row.schedule_id, row.plan_id
+                ));
+            }
             if !moves.is_empty() {
                 lines.push(
                     "Journaled moves touching this window (snapshot dates are not rewritten):"
@@ -159,10 +166,13 @@ pub(super) fn run(command: CoachCommand, settings: &Settings, output: Output) ->
                 );
                 lines.extend(moves.iter().map(reschedule_line));
             }
-            output.message(
-                &json!({"status":"available","snapshot":SnapshotDocument::from(s),"reschedules":journal}),
-                &lines.join("\n"),
-            )
+            let mut value = json!({"status":"available","snapshot":SnapshotDocument::from(s),"reschedules":journal});
+            if let Some(skipped) = skipped {
+                let skipped: Vec<SkippedSessionDocument> =
+                    skipped.into_iter().map(Into::into).collect();
+                value["skipped_sessions"] = json!(skipped);
+            }
+            output.message(&value, &lines.join("\n"))
         }
         None => output.message(
             &json!({"status":"not_synced","snapshot":null,"reschedules":journal}),

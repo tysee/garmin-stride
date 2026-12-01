@@ -150,9 +150,9 @@ impl StepSource for Coach<'_> {
     }
     fn import(&self, window: Window) -> Result<usize> {
         let api = ConnectApi::connect(&self.settings.garmin, &self.settings.garmin_auth)?;
-        let snapshot = workouts::service(self.settings)?
+        let import = workouts::service(self.settings)?
             .sync_coach(&api, CoachWindow::new(window.start, window.end)?)?;
-        Ok(snapshot.sessions.len())
+        Ok(import.snapshot.sessions.len())
     }
 }
 

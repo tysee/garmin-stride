@@ -7,7 +7,7 @@ use crate::{
     garmin::ConnectApi,
     workouts::{
         WorkoutError,
-        coach::document::{RescheduleDocument, SnapshotDocument, window},
+        coach::document::{RescheduleDocument, SkippedSessionDocument, SnapshotDocument, window},
         validate_request,
     },
 };
@@ -75,7 +75,7 @@ impl HistoryMcp {
         }).await
     }
     #[tool(
-        description = "Explicitly import Coach plans and scheduled workouts for at most seven Garmin calendar days. Requires this profile's Garmin grant and Connect session. Never changes Garmin. Canonical workout reads and the calendar snapshot commit atomically; errors retain previous snapshots. Quote the user's request. After a save or a move import again to check schedule/plan linkage; Garmin may independently adapt later. This is not a Coach-preferences tool; one session is moved with reschedule_coach_session_v1.",
+        description = "Explicitly import Coach plans and scheduled workouts for at most seven Garmin calendar days. Requires this profile's Garmin grant and Connect session. Never changes Garmin. Canonical workout reads and the calendar snapshot commit atomically; errors retain previous snapshots. Plans referenced by the window's sessions are kept even when their dates end before the window (a session moved past its plan's end). A session whose plan Garmin no longer returns is left out and listed in skipped_sessions; tell the user instead of treating it as absent training. Quote the user's request. After a save or a move import again to check schedule/plan linkage; Garmin may independently adapt later. This is not a Coach-preferences tool; one session is moved with reschedule_coach_session_v1.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -92,7 +92,9 @@ impl HistoryMcp {
         let dates = window(&input.start, &input.end).map_err(super::mcp_workouts::workout_error)?;
         self.garmin_call(&context,move|profile,access| {
             let api=connect(access)?;
-            Ok(json!({"status":"available","snapshot":SnapshotDocument::from(profile.workouts.sync_coach(&api,dates)?)}))
+            let import=profile.workouts.sync_coach(&api,dates)?;
+            let skipped:Vec<SkippedSessionDocument>=import.skipped.into_iter().map(Into::into).collect();
+            Ok(json!({"status":"available","snapshot":SnapshotDocument::from(import.snapshot),"skipped_sessions":skipped}))
         }).await
     }
     #[tool(

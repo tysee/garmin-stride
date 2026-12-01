@@ -99,7 +99,12 @@ Coach is Garmin's calendar and workout interface; the connected model proposes
 changes through Stride. `stride coach sync --start DATE --end DATE` explicitly reads
 active plans and scheduled workouts for at most seven Garmin calendar days. The
 snapshot and editable workouts commit together; a failed import preserves the
-previous snapshot. `stride coach show --start DATE --end DATE` reads that exact local
+previous snapshot. The snapshot's `plans` holds every plan active in the window plus
+any plan a session of the window still references, so a session moved past its plan's
+end date keeps its plan even though the plan's dates no longer overlap the window. A
+session whose plan Garmin no longer returns at all is left out of the snapshot and
+reported in `skipped_sessions` (schedule ID, date, workout ID, plan ID); the rest of
+the week is imported normally. `stride coach show --start DATE --end DATE` reads that exact local
 window, including plan IDs, schedule IDs and associated activity IDs. An absent
 activity link is not proof that a workout was not performed.
 

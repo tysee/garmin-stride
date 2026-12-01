@@ -54,7 +54,8 @@ impl Window {
         ))
     }
 }
-/// Metadata of a plan active at some point in the requested window.
+/// Metadata of a plan active at some point in the requested window, or referenced by one of
+/// its sessions (a session moved past the plan's end keeps its plan).
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub id: u64,
@@ -80,6 +81,20 @@ pub struct Snapshot {
     pub synced_at: String,
     pub plans: Vec<Plan>,
     pub sessions: Vec<Session>,
+}
+/// A calendar session left out of an import because Garmin returned no plan for its plan ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkippedSession {
+    pub schedule_id: u64,
+    pub date: Date,
+    pub workout_id: u64,
+    pub plan_id: u64,
+}
+/// One committed import and the sessions it had to leave out, reported to the caller.
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub snapshot: Snapshot,
+    pub skipped: Vec<SkippedSession>,
 }
 /// Where one explicit move stands; only `moving` is unresolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,11 +185,13 @@ pub trait Repository: Send + Sync {
 }
 impl WorkoutService {
     /// Explicitly import Coach context and sources; a failed fetch cannot replace local data.
+    /// Plans overlapping the window and plans its sessions reference are kept; a session whose
+    /// plan Garmin did not return is skipped and reported instead of failing the whole import.
     pub fn sync_coach(
         &self,
         gateway: &dyn Gateway,
         window: Window,
-    ) -> Result<Snapshot, WorkoutError> {
+    ) -> Result<Import, WorkoutError> {
         let snapshot = gateway.fetch(window)?;
         if snapshot.window != window || snapshot.plans.len() > 100 || snapshot.sessions.len() > 100
         {
@@ -182,23 +199,47 @@ impl WorkoutService {
                 "Coach response exceeds requested bounds",
             ));
         }
+        let known = |id: u64| snapshot.plans.iter().any(|p| p.id == id);
+        let (sessions, orphans): (Vec<_>, Vec<_>) = snapshot
+            .sessions
+            .iter()
+            .cloned()
+            .partition(|s| s.workout.coach_plan_id.is_none_or(known));
+        let skipped: Vec<SkippedSession> = orphans
+            .iter()
+            .filter_map(|s| {
+                Some(SkippedSession {
+                    schedule_id: s.schedule_id,
+                    date: s.date,
+                    workout_id: s.workout.id,
+                    plan_id: s.workout.coach_plan_id?,
+                })
+            })
+            .collect();
+        for s in &skipped {
+            tracing::warn!(
+                schedule_id = s.schedule_id,
+                plan_id = s.plan_id,
+                "Coach session skipped: Garmin returned no plan for it"
+            );
+        }
         let plans = snapshot
             .plans
             .into_iter()
-            .filter(|p| p.start <= window.end && p.end >= window.start)
+            .filter(|p| {
+                (p.start <= window.end && p.end >= window.start)
+                    || sessions
+                        .iter()
+                        .any(|s| s.workout.coach_plan_id == Some(p.id))
+            })
             .collect();
-        let snapshot = Snapshot { plans, ..snapshot };
-        if snapshot.sessions.iter().any(|s| {
-            s.workout
-                .coach_plan_id
-                .is_some_and(|id| !snapshot.plans.iter().any(|p| p.id == id))
-        }) {
-            return Err(WorkoutError::InvalidInput(
-                "Coach session has no plan in the requested window",
-            ));
-        }
+        let snapshot = Snapshot {
+            plans,
+            sessions,
+            ..snapshot
+        };
         self.repository.put_coach(&snapshot)?;
-        Ok(snapshot)
+        Ok(Import { snapshot, skipped })
     }
     /// Read the exact previously imported local window without contacting Garmin.
     pub fn coach(&self, window: Window) -> Result<Option<Snapshot>, WorkoutError> {

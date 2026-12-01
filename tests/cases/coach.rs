@@ -237,6 +237,140 @@ fn failed_coach_import_keeps_previous_snapshot_and_window_bounds_are_enforced() 
 }
 
 #[test]
+fn plan_ending_before_the_window_is_kept_for_a_session_moved_past_its_end() -> Result<()> {
+    let f = Fixture::new()?;
+    f.init()?;
+    // Plan 42 ends on 2026-12-05; its session was moved to 2026-12-08, in the next week.
+    let mut moved = workout();
+    moved["workoutName"] = json!("Moved Push Day");
+    let row = json!([{"workoutScheduleId":101,"calendarDate":"2026-12-08","workout":moved,"associatedActivityId":null}]);
+    let g = Server::start(vec![
+        ("GET", PLANS, 200, plans()),
+        (
+            "GET",
+            "/workout-service/schedule/workoutScheduleByPeriod?startDate=2026-12-06&endDate=2026-12-12",
+            200,
+            row.to_string(),
+        ),
+        (
+            "GET",
+            "/workout-service/workout/777",
+            200,
+            moved.to_string(),
+        ),
+    ])?;
+    configure_connect(&f, &g.base)?;
+    let http = HttpMcp::start(&f, 10)?;
+    let imported = http.content(
+        "sync_coach_v1",
+        json!({"start":"2026-12-06","end":"2026-12-12","user_request":"Import the week of 6 December"}),
+    )?;
+    assert_eq!(imported["snapshot"]["plans"][0]["id"], 42, "{imported}");
+    assert_eq!(imported["snapshot"]["plans"][0]["end"], "2026-12-05");
+    assert_eq!(imported["snapshot"]["sessions"][0]["schedule_id"], 101);
+    assert_eq!(imported["snapshot"]["sessions"][0]["date"], "2026-12-08");
+    assert_eq!(imported["skipped_sessions"], json!([]));
+    let stored = http.content(
+        "get_coach_v1",
+        json!({"start":"2026-12-06","end":"2026-12-12"}),
+    )?;
+    assert_eq!(stored["snapshot"], imported["snapshot"]);
+    g.finish()?;
+    http.stop()
+}
+#[test]
+fn session_without_a_returned_plan_is_skipped_and_the_rest_of_the_week_is_kept() -> Result<()> {
+    let f = Fixture::new()?;
+    f.init()?;
+    let valid = workout();
+    let mut orphan = workout();
+    orphan["workoutId"] = json!(778);
+    orphan["trainingPlanId"] = json!(43);
+    orphan["workoutName"] = json!("Orphan Day");
+    let rows = json!([
+        {"workoutScheduleId":99,"calendarDate":"2026-10-27","workout":valid,"associatedActivityId":null},
+        {"workoutScheduleId":100,"calendarDate":"2026-10-29","workout":orphan,"associatedActivityId":null}
+    ]);
+    let g = Server::start(vec![
+        ("GET", PLANS, 200, plans()),
+        ("GET", WEEK, 200, rows.to_string()),
+        (
+            "GET",
+            "/workout-service/workout/777",
+            200,
+            valid.to_string(),
+        ),
+        (
+            "GET",
+            "/workout-service/workout/778",
+            200,
+            orphan.to_string(),
+        ),
+        ("GET", PLANS, 200, plans()),
+        ("GET", WEEK, 200, rows.to_string()),
+        (
+            "GET",
+            "/workout-service/workout/777",
+            200,
+            valid.to_string(),
+        ),
+        (
+            "GET",
+            "/workout-service/workout/778",
+            200,
+            orphan.to_string(),
+        ),
+    ])?;
+    configure_connect(&f, &g.base)?;
+    std::fs::write(
+        &f.config,
+        std::fs::read_to_string(&f.config)?
+            .replace("request_interval_ms = 1000", "request_interval_ms = 1"),
+    )?;
+    let http = HttpMcp::start(&f, 10)?;
+    let imported = http.content(
+        "sync_coach_v1",
+        json!({"start":"2026-10-26","end":"2026-11-01","user_request":"Import my week"}),
+    )?;
+    let sessions = imported["snapshot"]["sessions"]
+        .as_array()
+        .context("sessions")?;
+    assert_eq!(sessions.len(), 1, "{imported}");
+    assert_eq!(sessions[0]["schedule_id"], 99);
+    assert_eq!(imported["snapshot"]["plans"][0]["id"], 42);
+    assert_eq!(
+        imported["skipped_sessions"],
+        json!([{"schedule_id":100,"date":"2026-10-29","workout_id":778,"plan_id":43,"reason":"plan_unavailable"}])
+    );
+    // The skipped session's definition is not committed to the library either.
+    assert!(!http.call("get_workout_v1", json!({"id":778}))?["error"].is_null());
+    http.stop()?;
+    // The CLI reports the same skipped session.
+    let cli = f
+        .command()
+        .args([
+            "coach",
+            "sync",
+            "--start",
+            "2026-10-26",
+            "--end",
+            "2026-11-01",
+        ])
+        .output()?;
+    anyhow::ensure!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let cli: Value = serde_json::from_slice(&cli.stdout)?;
+    assert_eq!(cli["skipped_sessions"], imported["skipped_sessions"]);
+    assert_eq!(
+        cli["snapshot"]["sessions"].as_array().map(Vec::len),
+        Some(1)
+    );
+    g.finish()
+}
+#[test]
 fn coach_snapshot_and_library_rollback_together_on_storage_failure() -> Result<()> {
     use garmin_stride::workouts::{
         SqliteWorkouts, WorkoutRepository,

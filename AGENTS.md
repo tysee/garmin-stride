@@ -75,6 +75,9 @@ tools through mise. Do not install tools or dependencies without authorization.
   storage ports; Garmin DTOs stay in `src/garmin/coach.rs`. Coach snapshots and their
   workout library entries commit atomically. Imports cover at most seven Garmin
   calendar days and 100 plans/sessions. Failed imports retain previous snapshots.
+  A snapshot keeps plans overlapping its window and plans its sessions reference (a
+  session moved past its plan's end); a session whose plan Garmin no longer returns is
+  skipped and reported (`skipped_sessions`), never failing the rest of the week.
   Coach uses Garmin as the schedule interface and the external model as the proposal
   author; never performs autonomous adaptation. Source-linked Coach drafts require
   an explanation. Relative strength load and minimum repetitions are preserved;
