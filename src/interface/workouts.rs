@@ -279,10 +279,20 @@ pub(super) fn run(command: WorkoutCommand, settings: &Settings, output: Output<'
         }
         WorkoutCommand::Send { id, device_id } => {
             let sent = service.send(&connect()?, id, device_id, None)?;
-            return output.message(&json!({"workout_id":sent.workout_id,"device_id":sent.device_id,"queued":sent.queued,
+            let name = service.get(id)?.name;
+            let mut value = json!({"workout_id":sent.workout_id,"device_id":sent.device_id,"queued":sent.queued,
                 "status_label":super::workout_view::delivery_label(sent.queued),
-                "status_detail":super::workout_view::DELIVERY_RECEIPT_NOTE,"watch_receipt":"unconfirmed","mcp_request":sent.request}),
-                &format!("{}\n{}",super::workout_view::delivery_label(sent.queued),super::workout_view::DELIVERY_RECEIPT_NOTE));
+                "status_detail":super::workout_view::DELIVERY_RECEIPT_NOTE,"watch_receipt":"unconfirmed","mcp_request":sent.request});
+            super::workout_view::add_name_warning(&mut value, &name);
+            return output.message(
+                &value,
+                &format!(
+                    "{}{}\n{}",
+                    super::workout_view::name_warning_text(&name),
+                    super::workout_view::delivery_label(sent.queued),
+                    super::workout_view::DELIVERY_RECEIPT_NOTE
+                ),
+            );
         }
         WorkoutCommand::ClearDelivery { id, device_id } => {
             service.clear_delivery(id, device_id)?;

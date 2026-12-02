@@ -21,6 +21,35 @@ pub struct Segment {
     pub steps: Vec<Step>,
 }
 
+/// Garmin watches store a workout name in at most this many UTF-8 bytes; a recorded activity
+/// takes the cut name. Observed on the owner's watch; library names may still use 80 bytes.
+pub const WATCH_NAME_LIMIT_BYTES: usize = 32;
+
+/// A name longer than the watch keeps: a warning, never a refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameWarning {
+    pub name_bytes: usize,
+    pub limit_bytes: usize,
+    /// The longest prefix that fits, cut at a character boundary, as the watch would show it.
+    pub watch_preview: String,
+}
+
+/// Warn when a workout name exceeds what the watch stores; `None` when it fits.
+pub fn watch_name_warning(name: &str) -> Option<NameWarning> {
+    if name.len() <= WATCH_NAME_LIMIT_BYTES {
+        return None;
+    }
+    let mut end = WATCH_NAME_LIMIT_BYTES;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(NameWarning {
+        name_bytes: name.len(),
+        limit_bytes: WATCH_NAME_LIMIT_BYTES,
+        watch_preview: name[..end].to_owned(),
+    })
+}
+
 /// A single exercise or a bounded group of repeated steps.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -224,5 +253,29 @@ impl DraftAttention {
     /// Reconcile uncertain saves before considering any new remote write.
     pub fn next_id(&self) -> Option<u64> {
         self.oldest_pending.or(self.oldest_ready)
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn watch_name_warning_counts_utf8_bytes_and_never_splits_a_character() {
+        assert_eq!(watch_name_warning("Easy run 5 km"), None);
+        // 32 bytes exactly: Cyrillic letters (2 bytes each), spaces and a 3-byte dash.
+        assert_eq!(watch_name_warning("Круговая Б — блок"), None);
+        assert_eq!(
+            watch_name_warning("Круговая Б — блок 1"),
+            Some(NameWarning {
+                name_bytes: 34,
+                limit_bytes: 32,
+                watch_preview: "Круговая Б — блок".into(),
+            })
+        );
+        // The 32nd byte falls inside a 2-byte letter: the preview stops before it.
+        let odd = format!("a{}", "я".repeat(20));
+        let preview = watch_name_warning(&odd).map(|w| w.watch_preview);
+        assert_eq!(preview.as_deref(), Some(&odd[..31]));
     }
 }

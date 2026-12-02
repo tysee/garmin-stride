@@ -5,7 +5,7 @@
 
 use super::domain::{
     Outcome, Period, RunOverview, RunRecord, RunState, Step, StepReport, StepState, SyncError,
-    SyncReport, Window, WindowRecord,
+    SyncReport, Trigger, Window, WindowRecord,
 };
 use std::ops::ControlFlow;
 
@@ -22,7 +22,8 @@ pub trait StepSource {
 
 /// Durable run journal in the profile database.
 pub trait SyncJournal {
-    fn begin(&self, period: Period, at: &str) -> anyhow::Result<i64>;
+    fn begin(&self, period: Period, trigger: Trigger, at: &str) -> anyhow::Result<i64>;
+    /// The newest manual run; background ticks never become something to resume.
     fn latest(&self) -> anyhow::Result<Option<RunRecord>>;
     fn windows(&self, run: i64) -> anyhow::Result<Vec<WindowRecord>>;
     fn steps(&self, run: i64) -> anyhow::Result<Vec<StepReport>>;
@@ -70,9 +71,39 @@ impl<'a> SyncService<'a> {
         now: &dyn Fn() -> String,
         on_progress: &mut dyn FnMut(Progress<'_>) -> ControlFlow<()>,
     ) -> Result<SyncReport, SyncError> {
+        if sources.iter().map(|source| source.step()).ne(Step::ORDER) {
+            return Err(SyncError::Invalid(
+                "full sync needs every step in its fixed order",
+            ));
+        }
         let run = self
             .journal
-            .begin(period, &now())
+            .begin(period, Trigger::Manual, &now())
+            .map_err(SyncError::Storage)?;
+        self.execute(run, period, false, &[], sources, now, on_progress)
+    }
+
+    /// One background tick: the chosen steps, in their fixed order, journaled as `scheduler`.
+    pub fn scheduled(
+        &self,
+        period: Period,
+        sources: &[&dyn StepSource],
+        now: &dyn Fn() -> String,
+        on_progress: &mut dyn FnMut(Progress<'_>) -> ControlFlow<()>,
+    ) -> Result<SyncReport, SyncError> {
+        let order = |step: Step| Step::ORDER.iter().position(|s| *s == step);
+        if sources.is_empty()
+            || !sources
+                .windows(2)
+                .all(|pair| order(pair[0].step()) < order(pair[1].step()))
+        {
+            return Err(SyncError::Invalid(
+                "a scheduled tick needs at least one step, in the fixed order",
+            ));
+        }
+        let run = self
+            .journal
+            .begin(period, Trigger::Scheduler, &now())
             .map_err(SyncError::Storage)?;
         self.execute(run, period, false, &[], sources, now, on_progress)
     }
@@ -84,6 +115,11 @@ impl<'a> SyncService<'a> {
         now: &dyn Fn() -> String,
         on_progress: &mut dyn FnMut(Progress<'_>) -> ControlFlow<()>,
     ) -> Result<SyncReport, SyncError> {
+        if sources.iter().map(|source| source.step()).ne(Step::ORDER) {
+            return Err(SyncError::Invalid(
+                "full sync needs every step in its fixed order",
+            ));
+        }
         let run = self.unfinished()?.ok_or(SyncError::NothingToResume)?;
         let done = self.journal.windows(run.id).map_err(SyncError::Storage)?;
         self.journal.reopen(run.id).map_err(SyncError::Storage)?;
@@ -119,11 +155,6 @@ impl<'a> SyncService<'a> {
         now: &dyn Fn() -> String,
         on_progress: &mut dyn FnMut(Progress<'_>) -> ControlFlow<()>,
     ) -> Result<SyncReport, SyncError> {
-        if sources.iter().map(|source| source.step()).ne(Step::ORDER) {
-            return Err(SyncError::Invalid(
-                "full sync needs every step in its fixed order",
-            ));
-        }
         let mut steps = Vec::new();
         let mut stopped = false;
         for source in sources {

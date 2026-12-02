@@ -23,7 +23,7 @@ impl SqliteAccess {
         let tx = db.transaction()?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            version <= 2,
+            version <= 3,
             "access registry schema is newer than this application"
         );
         if version == 0 {
@@ -34,6 +34,12 @@ impl SqliteAccess {
                 "../../migrations/access/0002_garmin_writes.sql"
             ))?;
             tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!(
+                "../../migrations/access/0003_background_sync.sql"
+            ))?;
+            tx.pragma_update(None, "user_version", 3)?;
         }
         tx.commit().context("committing access registry migration")
     }
@@ -58,7 +64,7 @@ impl SqliteAccess {
         db.pragma_update(None, "cache_size", -i64::from(self.settings.cache_kib))?;
         db.pragma_update(None, "foreign_keys", true)?;
         let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version == 2, "unsupported access registry; run users init");
+        ensure!(version == 3, "unsupported access registry; run users init");
         Ok(db)
     }
 }
@@ -79,6 +85,7 @@ fn read_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
         session_path: row.get::<_, String>(2)?.into(),
         enabled: row.get(3)?,
         garmin_writes: row.get(4)?,
+        background_sync: row.get(5)?,
     })
 }
 fn changed(count: usize) -> Result<(), AccessError> {
@@ -112,7 +119,7 @@ impl AccessRegistry for SqliteAccess {
         self.connection(false)
             .map_err(storage)?
             .query_row(
-                "SELECT name,database_path,session_path,enabled,garmin_writes FROM users WHERE name=?1",
+                "SELECT name,database_path,session_path,enabled,garmin_writes,background_sync FROM users WHERE name=?1",
                 [name],
                 read_user,
             )
@@ -121,7 +128,7 @@ impl AccessRegistry for SqliteAccess {
     }
     fn users(&self) -> Result<Vec<User>, AccessError> {
         let db = self.connection(false).map_err(storage)?;
-        let mut query = db.prepare("SELECT name,database_path,session_path,enabled,garmin_writes FROM users ORDER BY name LIMIT 1000").map_err(storage)?;
+        let mut query = db.prepare("SELECT name,database_path,session_path,enabled,garmin_writes,background_sync FROM users ORDER BY name LIMIT 1000").map_err(storage)?;
         query
             .query_map([], read_user)
             .map_err(storage)?
@@ -150,6 +157,17 @@ impl AccessRegistry for SqliteAccess {
                 .map_err(storage)?,
         )
     }
+    fn set_background_sync(&self, name: &str, allowed: bool) -> Result<(), AccessError> {
+        changed(
+            self.connection(true)
+                .map_err(storage)?
+                .execute(
+                    "UPDATE users SET background_sync=?1 WHERE name=?2",
+                    params![allowed, name],
+                )
+                .map_err(storage)?,
+        )
+    }
     fn insert_key(
         &self,
         user: &str,
@@ -167,8 +185,8 @@ impl AccessRegistry for SqliteAccess {
     }
     fn grant(&self, digest: &[u8]) -> Result<Option<Grant>, AccessError> {
         self.connection(false).map_err(storage)?.query_row(
-            "SELECT u.name,u.database_path,u.session_path,u.enabled,u.garmin_writes,k.expires_at,k.revoked FROM access_keys k JOIN users u ON u.name=k.user_name WHERE k.digest=?1", [digest],
-            |r| Ok(Grant { user: read_user(r)?, expires_at:r.get(5)?, revoked:r.get(6)? })).optional().map_err(storage)
+            "SELECT u.name,u.database_path,u.session_path,u.enabled,u.garmin_writes,u.background_sync,k.expires_at,k.revoked FROM access_keys k JOIN users u ON u.name=k.user_name WHERE k.digest=?1", [digest],
+            |r| Ok(Grant { user: read_user(r)?, expires_at:r.get(6)?, revoked:r.get(7)? })).optional().map_err(storage)
     }
     fn keys(&self, user: &str) -> Result<Vec<KeyInfo>, AccessError> {
         let db = self.connection(false).map_err(storage)?;

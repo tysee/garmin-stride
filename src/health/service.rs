@@ -34,6 +34,9 @@ pub trait HealthWrite {
         day: &HealthDay,
         samples: &[(Metric, Vec<Sample>)],
     ) -> Result<(), HealthError>;
+    /// Replace one day's summary only, keeping its samples and synchronization time; events
+    /// it causes are stamped `at`.
+    fn replace_summary(&mut self, day: &HealthDay, at: &str) -> Result<(), HealthError>;
     /// Publish the replacement atomically.
     fn commit(self: Box<Self>) -> Result<(), HealthError>;
 }
@@ -41,6 +44,10 @@ pub trait HealthWrite {
 pub trait HealthSource {
     /// Fetch and validate all supported datasets for exactly one calendar day.
     fn day(&self, date: Date) -> Result<DayImport, HealthError>;
+}
+/// A source that reads the weigh-ins of one day on their own (one request).
+pub trait WeightSource {
+    fn weight(&self, date: Date) -> Result<Section, HealthError>;
 }
 /// Resource bounds used identically by CLI and MCP.
 #[derive(Clone, Copy)]
@@ -150,5 +157,32 @@ impl HealthService {
         transaction.replace(&day, &samples)?;
         transaction.commit()?;
         Ok(day)
+    }
+    /// Refresh only the weigh-ins of a day that is already stored; the day's other datasets,
+    /// samples and `synced_at` stay as the last full import left them. `None` means the day
+    /// was never imported, so the caller imports it whole instead.
+    pub fn refresh_weight(
+        &self,
+        source: &impl WeightSource,
+        date: Date,
+        now: impl FnOnce() -> String,
+    ) -> Result<Option<HealthDay>, HealthError> {
+        let Some(mut day) = self.repository.days(date, date)?.into_iter().next() else {
+            return Ok(None);
+        };
+        let section = source.weight(date)?;
+        if section.metric != Metric::Weight {
+            return Err(HealthError::Upstream(
+                "weight refresh returned another dataset".into(),
+            ));
+        }
+        match day.sections.iter_mut().find(|s| s.metric == Metric::Weight) {
+            Some(stored) => *stored = section,
+            None => day.sections.push(section),
+        }
+        let mut transaction = self.repository.begin()?;
+        transaction.replace_summary(&day, &now())?;
+        transaction.commit()?;
+        Ok(Some(day))
     }
 }

@@ -196,7 +196,8 @@ pub(super) fn number(value: &Json, unit: &str) -> Result<Option<f64>> {
         return Ok(None);
     }
     let max = match unit {
-        "score" | "%" => 100.0,
+        "score" | "%" | "rating" => 100.0,
+        "years" => 150.0,
         "bpm" => 350.0,
         "kg" => 500.0,
         "g" => 500_000.0,

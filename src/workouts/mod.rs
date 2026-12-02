@@ -10,7 +10,8 @@ mod sqlite;
 mod sqlite_queries;
 pub use domain::{
     BenchmarkLoad, Delivery, Device, Draft, DraftAttention, DraftState, Duration, Exercise,
-    LibraryWorkout, Segment, Step, Target, Workout, WorkoutError, WorkoutSummary, validate_request,
+    LibraryWorkout, NameWarning, Segment, Step, Target, WATCH_NAME_LIMIT_BYTES, Workout,
+    WorkoutError, WorkoutSummary, validate_request, watch_name_warning,
 };
 pub use service::{WorkoutGateway, WorkoutRepository, WorkoutService};
 pub use sqlite::SqliteWorkouts;

@@ -14,6 +14,7 @@ Dates and uppercase ID/revision placeholders must be replaced with your own valu
 | Connect an AI assistant locally or remotely | [MCP setup and permissions](assistant.md) |
 | Draft a workout, review it and send it to a watch | [Workouts and benchmarks](workouts.md) |
 | Inspect my Coach week and approve specific adjustments | [Coach workflow](coach.md) |
+| Keep data fresh in the background and receive events | [Background sync, events and webhooks](background-and-webhooks.md) |
 | Run Stride in Podman or on a Raspberry Pi | [Deployment](deployment.md) |
 | Manage configuration, private storage and upgrades | [Configuration and privacy](configuration.md) |
 
@@ -27,6 +28,9 @@ Dates and uppercase ID/revision placeholders must be replaced with your own valu
 | Save | Writes the reviewed revision to Garmin and verifies it by reading back |
 | Send | Requests delivery; acceptance does not confirm watch receipt |
 | Reschedule | Moves one Coach session in Garmin after journaling it, then reads the entry back |
+
+Background sync, when an administrator turns it on, runs the same reads on a timetable;
+it never writes to Garmin.
 
 Stride runs no model internally. Your connected assistant proposes changes; Stride
 stores drafts, checks revisions and handles explicit Garmin operations. Agent

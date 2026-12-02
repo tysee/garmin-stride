@@ -158,11 +158,12 @@ impl HistoryMcp {
                 input.device_id,
                 Some(&input.user_request),
             )?;
-            Ok(
-                json!({"workout_id":sent.workout_id,"device_id":sent.device_id,"queued":sent.queued,
+            let mut value = json!({"workout_id":sent.workout_id,"device_id":sent.device_id,"queued":sent.queued,
                 "status_label":workout_view::delivery_label(sent.queued),"status_detail":workout_view::DELIVERY_RECEIPT_NOTE,
-                "watch_receipt":"unconfirmed","mcp_request":sent.request}),
-            )
+                "watch_receipt":"unconfirmed","mcp_request":sent.request});
+            let name = profile.workouts.get(input.id)?.name;
+            workout_view::add_name_warning(&mut value, &name);
+            Ok(value)
         })
         .await
     }
@@ -233,7 +234,7 @@ impl HistoryMcp {
                 Some(json!({"outcome":"denied"})),
             ));
         };
-        let permit = self.network_permit()?;
+        let permit = self.network_permit().await?;
         // A fresh OS thread has no runtime context, so the blocking Garmin client is safe there,
         // and the SQLite blocking pool stays free for authentication. The permit travels with the
         // work: a dropped response future (request timeout) never cancels or unlocks the write.

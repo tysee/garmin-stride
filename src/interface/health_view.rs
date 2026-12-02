@@ -60,7 +60,7 @@ fn headline(metric: Metric) -> &'static [&'static str] {
         Metric::HeartRate => &["resting", "min", "max"],
         Metric::BodyBattery => &["charged", "drained"],
         Metric::Spo2 => &["average", "lowest"],
-        Metric::Weight => &["weight", "body_fat"],
+        Metric::Weight => &["weight", "body_fat", "muscle_mass"],
         Metric::TrainingReadiness => &["score", "level"],
     }
 }

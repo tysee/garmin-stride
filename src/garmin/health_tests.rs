@@ -61,6 +61,65 @@ fn weight_converts_garmin_grams_to_kilograms_and_preserves_all_entries() -> Resu
         section.records[0].observed_at.as_deref(),
         Some("2026-10-24T05:00:00.000Z")
     );
+    assert_eq!(
+        section.records[0].values["body_fat"].value,
+        Value::Number(18.0)
+    );
+    assert_eq!(
+        section.records[0].values["body_fat"].unit.as_deref(),
+        Some("%")
+    );
+    assert!(!section.records[1].values.contains_key("body_fat"));
+    Ok(())
+}
+
+#[test]
+fn weight_with_full_body_composition_is_mapped_with_units_and_without_substitutes() -> Result<()> {
+    // Key names follow the weight-service format; values are synthetic.
+    let (section, _) = decode(
+        "2026-10-24".parse()?,
+        Metric::Weight,
+        json!({"dailyWeightSummaries":[{
+        "summaryDate":"2026-10-24","allWeightMetrics":[
+            {"calendarDate":"2026-10-24","timestampGMT":1792828800000i64,"weight":80250.0,"bmi":24.6,
+             "bodyFat":21.4,"bodyWater":55.1,"boneMass":3400.0,"muscleMass":36200.0,"visceralFat":9,
+             "physiqueRating":5,"metabolicAge":33,"sourceType":"INDEX_SCALE"},
+            {"calendarDate":"2026-10-24","timestampGMT":1792857600000i64,"weight":80000.0,"bmi":24.5,
+             "bodyFat":null,"bodyWater":null,"boneMass":null,"muscleMass":null,"visceralFat":null,
+             "physiqueRating":null,"metabolicAge":null,"sourceType":"MANUAL"}
+        ]}]}),
+        limits(),
+    )?;
+    let full = &section.records[0].values;
+    for (name, value, unit) in [
+        ("weight", 80.25, Some("kg")),
+        ("bmi", 24.6, Some("kg/m2")),
+        ("body_fat", 21.4, Some("%")),
+        ("body_water", 55.1, Some("%")),
+        ("bone_mass", 3.4, Some("kg")),
+        ("muscle_mass", 36.2, Some("kg")),
+        ("visceral_fat", 9.0, Some("rating")),
+        ("physique_rating", 5.0, Some("rating")),
+        ("metabolic_age", 33.0, Some("years")),
+    ] {
+        assert_eq!(full[name].value, Value::Number(value), "{name}");
+        assert_eq!(full[name].unit.as_deref(), unit, "{name}");
+    }
+    assert_eq!(full["source_type"].value, Value::Text("INDEX_SCALE".into()));
+    let manual = &section.records[1].values;
+    assert_eq!(
+        manual.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["bmi", "source_type", "weight"]
+    );
+    // Out-of-range composition is a malformed response, never a silent gap.
+    let bad = decode(
+        "2026-10-24".parse()?,
+        Metric::Weight,
+        json!({"dailyWeightSummaries":[{"summaryDate":"2026-10-24","allWeightMetrics":[
+            {"calendarDate":"2026-10-24","weight":80000.0,"bodyFat":140.0}]}]}),
+        limits(),
+    );
+    assert!(bad.is_err());
     Ok(())
 }
 

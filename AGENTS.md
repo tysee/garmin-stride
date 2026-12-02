@@ -59,6 +59,30 @@ tools through mise. Do not install tools or dependencies without authorization.
   ends only its step. `--resume` continues the latest unfinished run, skipping done windows;
   a new run always refetches. CLI `stride sync` and the menu's Sync everything (and onboarding's
   first full download) share it; MCP keeps its bounded one-dataset sync tools.
+- `src/events/`: the transactional outbox. Facts are recorded in the same SQLite
+  transaction as the data that produced them (`events` table, one row per `dedupe_key`,
+  kept 30 days): `activity_created` (started within 48 h of the import), `sleep_synced`,
+  `weight_recorded`, `coach_schedule_changed`, `workout_due_no_activity`,
+  `garmin_session_expired` (once per credential episode). Payloads are the `EventData`
+  whitelist of types, dates and Garmin IDs only: never names, weights, heart rate or sleep
+  values. `get_events_v1` and `stride events list|retry|prune` read and manage it.
+- `src/scheduler/`: pure background-sync policy (`policy.rs`: what a tick imports and when
+  the next runs, in the configured IANA zone via `chrono-tz`, DST-aware), the due-workout
+  rules (`due.rs`) and the per-profile state table. `src/interface/scheduler.rs` composes
+  ticks from the full-sync step adapters (`sync_runs.trigger = 'scheduler'`, never resumable
+  as a manual run). Background sync runs only in `serve --transport http`, only with
+  `[scheduler] enabled = true` and the profile's registry grant `background_sync` (local CLI
+  `users allow-background-sync`), on one OS thread that takes the Garmin slot only when it
+  is free and yields to MCP at its next step (`network_gate.rs`). A refused credential
+  pauses the reads that need it until its file changes. It never writes to Garmin.
+- `src/webhook/`: the pure outgoing contract: schema-1 body (at most 1 KiB, identifiers
+  only), `v1=` HMAC-SHA256 over `timestamp + "." + body`, and the retry verdict (2xx
+  delivered; 408/429/5xx/network retried from `backoff_base_seconds`, doubling to 1 h with
+  20% jitter and Retry-After honoured; other answers and the last attempt dead; older than
+  `max_age_hours` expired). `src/interface/webhook.rs` sends from its own thread in
+  `serve --transport http` (never the Garmin slot), with no redirects or client retries.
+  The secret is `STRIDE_WEBHOOK_SECRET` in each profile's private `garmin.env` only; it is
+  never configured in TOML, read from the server environment, logged, printed or returned.
 - `src/workouts/`: pure workout definitions, library/draft use cases and repository
   ports; document and SQLite adapters. Models author versioned local drafts through
   MCP; CLI/menu explicitly sync, save, reconcile and deliver them. MCP may save,
@@ -104,7 +128,7 @@ tools through mise. Do not install tools or dependencies without authorization.
 - `src/access/`: user/key domain and service ports, SQLite registry and cryptographic
   key adapter. Store only SHA-256 hashes of randomly generated 256-bit keys.
   Each registered profile owns a distinct canonical database and Garmin session path,
-  plus a `garmin_writes` grant that defaults to off and is set only by the local CLI.
+  plus `garmin_writes` and `background_sync` grants that default to off and are set only by the local CLI.
   Every key has a definite expiry chosen when it is issued: the menu and the installer
   offer 30 days, 6 months or no expiry, stored as 100 years (`MAX_KEY_LIFETIME_DAYS`);
   the CLI `--days` and `access.key_lifetime_days` accept 1..=36500.
@@ -166,7 +190,8 @@ tools through mise. Do not install tools or dependencies without authorization.
   executing API requests still requires the per-user Bearer key.
 - SQLite failure is critical and explicit. Garmin failures preserve
   local history with an explicit last-successful-sync timestamp. Sync is a bounded
-  one-shot operation with no background polling. MCP contacts Garmin only through the
+  one-shot operation; the only background polling is the opt-in scheduler above, which
+  reuses the same bounded reads. MCP contacts Garmin only through the
   granted tools (sync, refresh, save, reconcile, send, device list, Coach reschedule and its
   reconcile, Coach schedule and unschedule) under the same authenticated
   profile: one Garmin operation per process at a time, on a dedicated thread outside the

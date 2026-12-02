@@ -69,3 +69,53 @@ refresh_margin_seconds = 60
 [access]
 registry_path = "data/access/registry.sqlite3"
 key_lifetime_days = 30
+
+# Background sync in `stride serve --transport http`. Off by default; a profile also needs
+# `stride users allow-background-sync USER`. Times are local to `timezone` (IANA name) and
+# follow daylight saving. Until the day's sleep is synced, the morning windows poll often;
+# afterwards the day interval applies. Each interval varies by +/- jitter_percent and never
+# drops below min_interval_minutes; failures stretch it up to the day interval.
+[scheduler]
+enabled = false
+timezone = "Asia/Riyadh"
+day_interval_minutes = 60
+# 0 pauses background sync between night_from and night_to.
+night_interval_minutes = 0
+night_from = "23:00"
+night_to = "05:00"
+min_interval_minutes = 5
+jitter_percent = 10
+coach_interval_minutes = 120
+
+[[scheduler.windows]]
+from = "05:30"
+to = "10:30"
+interval_minutes = 15
+
+# Local time per weekday at which a Coach session of the day with no activity of its sport
+# is reported once as `workout_due_no_activity`.
+[scheduler.due]
+sun = "21:00"
+mon = "21:00"
+tue = "21:00"
+wed = "21:00"
+thu = "21:00"
+fri = "13:00"
+sat = "13:00"
+
+# Signed POST of each journal event to a receiver you run. Off by default. The signing
+# secret is never set here: put STRIDE_WEBHOOK_SECRET (16+ characters) in each profile's
+# private garmin.env beside its database. Check with `stride webhook test` and `stride doctor`.
+[webhook]
+enabled = false
+# https only; plain http is accepted for a literal loopback address. No credentials.
+# url = "https://receiver.example/stride-events"
+timeout_seconds = 10
+# Attempts per event; retries wait 30 s, 60 s, ... up to one hour (+/- 20%), or longer
+# when the receiver sends Retry-After. Events older than max_age_hours are not sent.
+max_attempts = 8
+backoff_base_seconds = 30
+max_age_hours = 24
+# Like [garmin]: unset, HTTPS_PROXY/ALL_PROXY/NO_PROXY apply.
+# proxy_url = "http://proxy.internal:3128"
+# extra_ca_file = "receiver-ca.pem"

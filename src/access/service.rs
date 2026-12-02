@@ -11,6 +11,7 @@ pub trait AccessRegistry: Send + Sync {
     fn users(&self) -> Result<Vec<User>, AccessError>;
     fn set_enabled(&self, name: &str, enabled: bool) -> Result<(), AccessError>;
     fn set_garmin_writes(&self, name: &str, allowed: bool) -> Result<(), AccessError>;
+    fn set_background_sync(&self, name: &str, allowed: bool) -> Result<(), AccessError>;
     fn insert_key(
         &self,
         user: &str,
@@ -62,6 +63,11 @@ impl AccessService {
     pub fn set_garmin_writes(&self, name: &str, allowed: bool) -> Result<(), AccessError> {
         validate_name(name)?;
         self.registry.set_garmin_writes(name, allowed)
+    }
+    /// Grant or withdraw scheduled synchronization; `[scheduler] enabled` must also be true.
+    pub fn set_background_sync(&self, name: &str, allowed: bool) -> Result<(), AccessError> {
+        validate_name(name)?;
+        self.registry.set_background_sync(name, allowed)
     }
     /// Suspend or restore a principal; suspension immediately blocks all its keys.
     pub fn set_enabled(&self, name: &str, enabled: bool) -> Result<(), AccessError> {

@@ -149,6 +149,21 @@ pub(super) enum Command {
     Status,
     /// Check HTTPS to every Garmin host through Stride's own client, without sending keys.
     Doctor,
+    /// Show background-sync state or run one background tick now.
+    Scheduler {
+        #[command(subcommand)]
+        action: super::scheduler::SchedulerCommand,
+    },
+    /// Read the local event journal and manage webhook delivery of its events.
+    Events {
+        #[command(subcommand)]
+        action: super::events::EventCommand,
+    },
+    /// Check the outgoing webhook receiver with a signed ping.
+    Webhook {
+        #[command(subcommand)]
+        action: super::webhook::WebhookCommand,
+    },
     /// Read locally stored activities.
     Activities {
         #[command(subcommand)]
@@ -203,6 +218,8 @@ pub(super) enum ActivityCommand {
         #[arg(long, default_value_t = 0)]
         offset: usize,
     },
+    /// Show one stored activity's details: heart rate, zones, calories, Training Effect, load.
+    Details { id: String },
     /// List a bounded page, newest first (uses the configured default limit).
     List {
         #[arg(long)]
@@ -411,6 +428,19 @@ pub(super) fn execute(
             )
         }
         Command::Doctor => super::doctor::run(&settings()?, output),
+        Command::Events { action } => super::events::run(action, &settings()?, output),
+        Command::Webhook { action } => super::webhook::run(action, &settings()?, output),
+        Command::Scheduler { action } => {
+            let settings = settings()?;
+            let key_file = crate::secrets::profile_key_file(env_file, &settings.database.path)?;
+            super::scheduler::run_command(
+                action,
+                &settings,
+                &secrets(&settings)?,
+                key_file.as_deref(),
+                output,
+            )
+        }
         Command::Status => output.status(history(&settings()?)?.summary()?),
         Command::Activities {
             action:
@@ -434,6 +464,15 @@ pub(super) fn execute(
             };
             let page = history(&settings)?.search(&query)?;
             output.activity_search(page, offset)
+        }
+        Command::Activities {
+            action: ActivityCommand::Details { id },
+        } => {
+            let view = history(&settings()?)?
+                .details(&id)?
+                .context("activity is not stored locally; sync activities first")?;
+            let text = super::output::details_text(&view);
+            output.message(&super::responses::activity_details(view), &text)
         }
         Command::Activities {
             action: ActivityCommand::List { limit, offset },
@@ -527,6 +566,10 @@ fn serve_stdio(settings: Settings) -> Result<()> {
             health: super::health::service(&settings)?,
             workouts: super::workouts::service(&settings)?,
             benchmarks: super::benchmarks::service(&settings)?,
+            events: crate::events::SqliteEvents::attach(settings.database.clone()),
+            scheduler: crate::scheduler::SqliteScheduler::attach(settings.database.clone()),
+            // stdio never runs the background scheduler.
+            background_sync: false,
             garmin: settings.runtime.stdio_garmin_writes.then(|| GarminAccess {
                 settings: settings.garmin.clone(),
                 auth: settings.garmin_auth.clone(),

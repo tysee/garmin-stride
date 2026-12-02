@@ -515,12 +515,12 @@ fn library_migration_preserves_existing_history_health_and_legacy_journal() -> R
     fixture.seed()?;
     crate::health::seed_health(&fixture, 1234.0)?;
     let db = rusqlite::Connection::open(&fixture.settings.database.path)?;
-    db.execute_batch("DROP TABLE coach_calendar_writes; DROP TABLE coach_reschedules; DROP TABLE sync_run_steps; DROP TABLE sync_run_windows; DROP TABLE sync_runs; DROP INDEX workout_library_standalone; DROP TABLE coach_snapshots; DROP INDEX activities_sport_chronological; DROP TABLE benchmark_drafts; DROP TABLE strength_imports; DROP TABLE strength_sessions; DROP TABLE benchmark_catalog; DROP TABLE workout_deliveries; DROP TABLE workout_drafts; DROP TABLE workout_library; PRAGMA user_version=4;")?;
+    db.execute_batch("DROP TABLE scheduler_state; DROP TABLE garmin_credential_state; DROP TABLE events; DROP TABLE activity_details; DROP TABLE coach_calendar_writes; DROP TABLE coach_reschedules; DROP TABLE sync_run_steps; DROP TABLE sync_run_windows; DROP TABLE sync_runs; DROP INDEX workout_library_standalone; DROP TABLE coach_snapshots; DROP INDEX activities_sport_chronological; DROP TABLE benchmark_drafts; DROP TABLE strength_imports; DROP TABLE strength_sessions; DROP TABLE benchmark_catalog; DROP TABLE workout_deliveries; DROP TABLE workout_drafts; DROP TABLE workout_library; PRAGMA user_version=4;")?;
     db.execute("INSERT INTO workout_attempts(name,state,workout_id,device_id) VALUES('legacy audit','verified',77,NULL)",[])?;
     fixture.init()?;
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        13
+        16
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM activities", [], |r| r
@@ -631,4 +631,43 @@ fn benchmark_percentage_draft_saves_and_verifies_against_readback() -> Result<()
         );
     }
     server.finish()
+}
+
+#[test]
+fn long_names_save_with_a_watch_limit_warning_and_short_names_without() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let long = invoke(
+        &fixture,
+        &[
+            "draft",
+            "--file",
+            &file(&fixture, &candidate("Круговая Б — блок 1", 600.0))?,
+        ],
+    )?;
+    assert_eq!(
+        long["warnings"],
+        json!(["name_exceeds_watch_limit"]),
+        "{long}"
+    );
+    assert_eq!(long["name_bytes"], 34);
+    assert_eq!(long["watch_name_limit_bytes"], 32);
+    assert_eq!(long["watch_name_preview"], "Круговая Б — блок");
+    assert_eq!(long["name"], "Круговая Б — блок 1");
+    assert!(
+        long["review"]
+            .as_str()
+            .is_some_and(|r| r.contains("WARNING"))
+    );
+    let short = invoke(
+        &fixture,
+        &[
+            "draft",
+            "--file",
+            &file(&fixture, &candidate("Круговая Б — блок", 600.0))?,
+        ],
+    )?;
+    assert_eq!(short["warnings"], json!([]));
+    assert!(short.get("name_bytes").is_none());
+    Ok(())
 }

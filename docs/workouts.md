@@ -22,6 +22,14 @@ understand stay visible but read-only, with the reason shown. Their steps are
 still readable as a display-only `outline` (in `get_workout_v1`, `workout show`
 and the menu), which is never written back.
 
+Keep workout names within 32 bytes of UTF-8. Latin letters take one byte, Cyrillic
+letters two and a long dash three, so about 14 Cyrillic letters with spaces fit.
+Garmin watches cut longer names, and the activity recorded from the workout keeps the
+cut name. Stride still saves a longer name but warns in `workout review`, the menu and
+MCP replies (`warnings: ["name_exceeds_watch_limit"]` with `name_bytes`,
+`watch_name_limit_bytes` and `watch_name_preview`, the part the watch keeps).
+`get_activity_details_v1` names the linked library workout in full.
+
 Garmin's explicit `targetType: null` with empty target values and zone means no
 intensity target, as used by Coach warmups and cooldowns. Stride imports these steps
 as editable and writes the equivalent `no.target` representation. A missing or

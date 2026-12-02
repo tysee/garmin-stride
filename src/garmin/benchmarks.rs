@@ -130,6 +130,7 @@ impl GarminBenchmarks {
                 started_at: activity.started_at,
                 synced_at: now.clone(),
                 sets: self.read_sets(id)?,
+                timing_recorded: true,
             });
         }
         Ok(StrengthImport {
@@ -172,6 +173,7 @@ impl BenchmarkGateway for GarminBenchmarks {
             started_at: started_at.to_owned(),
             synced_at: chrono::Utc::now().to_rfc3339(),
             sets: self.read_sets(activity_id).map_err(upstream)?,
+            timing_recorded: true,
         })
     }
     fn save(&self, source: &Benchmark, proposal: &Proposal) -> Result<(), WorkoutError> {

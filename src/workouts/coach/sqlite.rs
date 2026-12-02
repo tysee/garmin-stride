@@ -75,12 +75,63 @@ fn calendar_write(row: &Row<'_>) -> rusqlite::Result<CalendarWrite> {
     })
 }
 
+/// The (schedule ID, date, workout ID) set of a snapshot, the identity events compare.
+fn entries(snapshot: &Snapshot) -> std::collections::BTreeSet<crate::events::CoachEntry> {
+    snapshot
+        .sessions
+        .iter()
+        .map(|s| (s.schedule_id, s.date.to_string(), s.workout.id))
+        .collect()
+}
+/// A calendar change Stride itself applied, journaled with the write that applied it.
+fn stride_change(
+    tx: &rusqlite::Transaction<'_>,
+    start: &str,
+    end: &str,
+    fact: &str,
+) -> Result<(), WorkoutError> {
+    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    crate::events::record(
+        tx,
+        &crate::events::NewEvent::coach_schedule_changed(start, end, "stride", fact, &at),
+    )
+    .map_err(storage)?;
+    Ok(())
+}
 impl Repository for SqliteWorkouts {
     fn put_coach(&self, snapshot: &Snapshot) -> Result<(), WorkoutError> {
         let text =
             serde_json::to_string(&SnapshotDocument::from(snapshot.clone())).map_err(storage)?;
         let mut db = self.connection(true).map_err(storage)?;
         let tx = db.transaction().map_err(storage)?;
+        let (start, end) = (
+            snapshot.window.start.to_string(),
+            snapshot.window.end.to_string(),
+        );
+        let previous: Option<String> = tx
+            .query_row(
+                "SELECT document FROM coach_snapshots WHERE start_date=?1 AND end_date=?2",
+                params![start, end],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        let previous = previous
+            .map(|text| -> Result<Snapshot, WorkoutError> {
+                serde_json::from_str::<SnapshotDocument>(&text)
+                    .map_err(storage)?
+                    .try_into()
+            })
+            .transpose()?;
+        if let Some(event) = crate::events::coach_schedule_changed(
+            &start,
+            &end,
+            previous.as_ref().map(entries).as_ref(),
+            &entries(snapshot),
+            &snapshot.synced_at,
+        ) {
+            crate::events::record(&tx, &event).map_err(storage)?;
+        }
         for session in &snapshot.sessions {
             put_workout(&tx, &session.workout)?;
         }
@@ -148,15 +199,28 @@ impl Repository for SqliteWorkouts {
         schedule_id: u64,
         state: RescheduleState,
     ) -> Result<(), WorkoutError> {
+        let mut db = self.connection(true).map_err(storage)?;
+        let tx = db.transaction().map_err(storage)?;
+        let row: Option<(i64, String, String)> = tx
+            .query_row(
+                "SELECT id,from_date,to_date FROM coach_reschedules WHERE schedule_id=?1 AND state='moving'",
+                params![sql_id(schedule_id)?],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(storage)?;
         changed(
-            self.connection(true)
-                .map_err(storage)?
-                .execute(
-                    "UPDATE coach_reschedules SET state=?2 WHERE schedule_id=?1 AND state='moving'",
-                    params![sql_id(schedule_id)?, state.as_str()],
-                )
-                .map_err(storage)?,
-        )
+            tx.execute(
+                "UPDATE coach_reschedules SET state=?2 WHERE schedule_id=?1 AND state='moving'",
+                params![sql_id(schedule_id)?, state.as_str()],
+            )
+            .map_err(storage)?,
+        )?;
+        if let (RescheduleState::Moved, Some((id, from, to))) = (state, row) {
+            let (start, end) = if from <= to { (from, to) } else { (to, from) };
+            stride_change(&tx, &start, &end, &format!("stride-move-{id}"))?;
+        }
+        tx.commit().map_err(storage)
     }
     fn pending_reschedule(&self, schedule_id: u64) -> Result<Option<Reschedule>, WorkoutError> {
         self.connection(false)
@@ -232,15 +296,26 @@ impl Repository for SqliteWorkouts {
         id: u64,
         state: CalendarWriteState,
     ) -> Result<(), WorkoutError> {
+        let mut db = self.connection(true).map_err(storage)?;
+        let tx = db.transaction().map_err(storage)?;
         changed(
-            self.connection(true)
-                .map_err(storage)?
-                .execute(
-                    "UPDATE coach_calendar_writes SET state=?2 WHERE id=?1 AND state='pending'",
-                    params![sql_id(id)?, state.as_str()],
+            tx.execute(
+                "UPDATE coach_calendar_writes SET state=?2 WHERE id=?1 AND state='pending'",
+                params![sql_id(id)?, state.as_str()],
+            )
+            .map_err(storage)?,
+        )?;
+        if state == CalendarWriteState::Applied {
+            let date: String = tx
+                .query_row(
+                    "SELECT calendar_date FROM coach_calendar_writes WHERE id=?1",
+                    params![sql_id(id)?],
+                    |r| r.get(0),
                 )
-                .map_err(storage)?,
-        )
+                .map_err(storage)?;
+            stride_change(&tx, &date, &date, &format!("stride-calendar-{id}"))?;
+        }
+        tx.commit().map_err(storage)
     }
     fn calendar_write(&self, id: u64) -> Result<Option<CalendarWrite>, WorkoutError> {
         self.connection(false)

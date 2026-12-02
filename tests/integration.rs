@@ -41,3 +41,15 @@ mod coach;
 
 #[path = "cases/full_sync.rs"]
 mod full_sync;
+
+#[path = "cases/details.rs"]
+mod details;
+
+#[path = "cases/events.rs"]
+mod events;
+
+#[path = "cases/scheduler.rs"]
+mod scheduler;
+
+#[path = "cases/webhook.rs"]
+mod webhook;

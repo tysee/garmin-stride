@@ -584,6 +584,7 @@ fn migration_preserves_v1_rows_and_write_failure_rolls_back_batch() -> Result<()
                     started_at: "2026-10-24T00:00:00.000Z".into(),
                     duration_seconds: 1.0,
                     distance_meters: None,
+                    details: None,
                 },
                 Activity {
                     garmin_id: "invalid".into(),
@@ -592,6 +593,7 @@ fn migration_preserves_v1_rows_and_write_failure_rolls_back_batch() -> Result<()
                     started_at: "2026-10-24T00:00:00.000Z".into(),
                     duration_seconds: -1.0,
                     distance_meters: None,
+                    details: None,
                 },
             ])
         }

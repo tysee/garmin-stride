@@ -29,7 +29,7 @@ pub(super) enum Request {
     Resume,
 }
 
-fn missing_key(secrets: &Secrets) -> Option<String> {
+pub(super) fn missing_key(secrets: &Secrets) -> Option<String> {
     secrets.require(KEY).err().map(|_| {
         "no Garmin Personal API key; save one in Onboarding or garmin.env beside the database"
             .into()
@@ -37,7 +37,7 @@ fn missing_key(secrets: &Secrets) -> Option<String> {
 }
 
 /// The native session is checked by file presence only; Garmin decides if it still works.
-fn missing_login(settings: &Settings) -> Option<String> {
+pub(super) fn missing_login(settings: &Settings) -> Option<String> {
     match settings.garmin_auth.session_path.try_exists() {
         Ok(true) => None,
         Ok(false) => Some("not signed in to Garmin Connect; run stride garmin login".into()),
@@ -45,9 +45,9 @@ fn missing_login(settings: &Settings) -> Option<String> {
     }
 }
 
-struct Activities<'a> {
-    settings: &'a Settings,
-    secrets: &'a Secrets,
+pub(super) struct Activities<'a> {
+    pub(super) settings: &'a Settings,
+    pub(super) secrets: &'a Secrets,
 }
 impl StepSource for Activities<'_> {
     fn step(&self) -> crate::sync::Step {
@@ -71,9 +71,9 @@ impl StepSource for Activities<'_> {
     }
 }
 
-struct Strength<'a> {
-    settings: &'a Settings,
-    secrets: &'a Secrets,
+pub(super) struct Strength<'a> {
+    pub(super) settings: &'a Settings,
+    pub(super) secrets: &'a Secrets,
 }
 impl StepSource for Strength<'_> {
     fn step(&self) -> crate::sync::Step {
@@ -103,9 +103,9 @@ impl StepSource for Strength<'_> {
 
 /// One-day windows: each day already commits atomically, so the journal can resume per day.
 /// Readiness is read through Connect, so health needs the key and the Garmin login.
-struct Health<'a> {
-    settings: &'a Settings,
-    secrets: &'a Secrets,
+pub(super) struct Health<'a> {
+    pub(super) settings: &'a Settings,
+    pub(super) secrets: &'a Secrets,
 }
 impl StepSource for Health<'_> {
     fn step(&self) -> crate::sync::Step {
@@ -135,8 +135,8 @@ impl StepSource for Health<'_> {
     }
 }
 
-struct Coach<'a> {
-    settings: &'a Settings,
+pub(super) struct Coach<'a> {
+    pub(super) settings: &'a Settings,
 }
 impl StepSource for Coach<'_> {
     fn step(&self) -> crate::sync::Step {

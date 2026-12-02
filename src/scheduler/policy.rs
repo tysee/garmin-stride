@@ -1,0 +1,490 @@
+//! src/scheduler/policy.rs is the pure background-sync policy: given the current instant, a
+//! profile's state and the configuration, it decides what one tick imports and when the next
+//! tick runs. It reads no clock and no storage, so every rule is a table test. Local times are
+//! resolved in the configured IANA zone, so windows follow daylight-saving changes.
+
+use crate::config::SchedulerSettings;
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono_tz::Tz;
+
+/// What the policy knows about one profile at a tick.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileState {
+    /// `sleep_synced` was recorded for the local date of `now`: the user woke up.
+    pub slept_today: bool,
+    /// Consecutive ticks that failed; 0 after a successful one.
+    pub failures: u32,
+    pub last_coach_at: Option<DateTime<Utc>>,
+    /// Stride changed the Coach calendar after the last Coach import.
+    pub coach_changed: bool,
+    /// The Connect session expired and its file has not changed since.
+    pub connect_paused: bool,
+    /// The Personal API key was refused and the key file has not changed since.
+    pub personal_paused: bool,
+    /// Instants of `workout_due_no_activity` checks not yet made.
+    pub due_checks: Vec<DateTime<Utc>>,
+}
+
+/// Why the next tick is spaced as it is; shown in `get_capabilities_v1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Inside a morning window before waking up.
+    Window,
+    Day,
+    Night,
+    /// Night with background sync paused until the night ends.
+    NightOff,
+    /// Spacing grows after failed ticks.
+    Backoff,
+    /// Both Garmin credentials stopped working; only local checks run.
+    Paused,
+}
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Day => "day",
+            Self::Night => "night",
+            Self::NightOff => "night_off",
+            Self::Backoff => "backoff",
+            Self::Paused => "paused_credentials",
+        }
+    }
+}
+
+/// How one tick refreshes the local day's health.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthPlan {
+    Skip,
+    /// The whole day, every dataset: until the day's sleep is synced.
+    Day,
+    /// Only weigh-ins, one request: after waking up.
+    WeightOnly,
+}
+
+/// The imports of one tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub activities: bool,
+    pub strength: bool,
+    pub health: HealthPlan,
+    pub coach: bool,
+    /// A `workout_due_no_activity` check time has come.
+    pub due_check: bool,
+}
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        !self.activities && !self.strength && self.health == HealthPlan::Skip && !self.coach
+    }
+}
+
+/// The local wall-clock time `time` on `date`, as an instant. A time skipped by a
+/// daylight-saving jump resolves to the first valid instant after it.
+pub fn local_instant(zone: Tz, date: NaiveDate, time: NaiveTime) -> Option<DateTime<Utc>> {
+    let naive = date.and_time(time);
+    zone.from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| {
+            (1..=4)
+                .map(|quarter| naive + Duration::minutes(15 * quarter))
+                .find_map(|later| zone.from_local_datetime(&later).earliest())
+        })
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// The Garmin calendar date of an instant in the configured zone.
+pub fn local_date(zone: Tz, at: DateTime<Utc>) -> NaiveDate {
+    at.with_timezone(&zone).date_naive()
+}
+
+fn in_night(settings: &SchedulerSettings, time: NaiveTime) -> bool {
+    let (from, to) = (settings.night_from.0, settings.night_to.0);
+    if from < to {
+        from <= time && time < to
+    } else {
+        time >= from || time < to
+    }
+}
+
+/// The imports a tick at `now` performs.
+pub fn plan(now: DateTime<Utc>, state: &ProfileState, settings: &SchedulerSettings) -> Plan {
+    let due_check = state.due_checks.iter().any(|at| *at <= now);
+    let personal = !state.personal_paused;
+    let connect = !state.connect_paused;
+    let coach_due = state.coach_changed
+        || due_check
+        || state.last_coach_at.is_none_or(|last| {
+            now - last >= Duration::minutes(i64::from(settings.coach_interval_minutes))
+        });
+    Plan {
+        activities: personal,
+        strength: personal && connect,
+        // Readiness is read through Connect, so a day import needs both credentials.
+        health: if !(personal && connect) {
+            if personal && state.slept_today {
+                HealthPlan::WeightOnly
+            } else {
+                HealthPlan::Skip
+            }
+        } else if state.slept_today {
+            HealthPlan::WeightOnly
+        } else {
+            HealthPlan::Day
+        },
+        coach: connect && coach_due,
+        due_check,
+    }
+}
+
+/// When the next tick runs after a tick (or a skipped turn) at `now`. `jitter` is a random
+/// value in -1.0..=1.0 that spreads the interval by up to `jitter_percent`.
+pub fn next_run(
+    now: DateTime<Utc>,
+    state: &ProfileState,
+    settings: &SchedulerSettings,
+    zone: Tz,
+    jitter: f64,
+) -> (DateTime<Utc>, Mode) {
+    let local = now.with_timezone(&zone);
+    let time = local.time();
+    let today = local.date_naive();
+    let window = settings
+        .windows
+        .iter()
+        .find(|w| w.from.0 <= time && time < w.to.0);
+    let (mut minutes, mut mode) = match window {
+        Some(w) if !state.slept_today => (w.interval_minutes, Mode::Window),
+        _ if in_night(settings, time) => match settings.night_interval_minutes {
+            0 => (settings.day_interval_minutes, Mode::NightOff),
+            night => (night, Mode::Night),
+        },
+        _ => (settings.day_interval_minutes, Mode::Day),
+    };
+    if state.failures > 0 && mode != Mode::NightOff {
+        let ceiling = settings.day_interval_minutes.max(minutes);
+        let doubled = u64::from(minutes) << state.failures.min(16);
+        minutes = u32::try_from(doubled.min(u64::from(ceiling))).unwrap_or(ceiling);
+        mode = Mode::Backoff;
+    }
+    if state.connect_paused && state.personal_paused && mode != Mode::NightOff {
+        mode = Mode::Paused;
+    }
+    let floor = i64::from(settings.min_interval_minutes) * 60;
+    let base = i64::from(minutes) * 60;
+    let spread = base as f64 * f64::from(settings.jitter_percent) / 100.0 * jitter.clamp(-1.0, 1.0);
+    let seconds = (base + spread.round() as i64).max(floor);
+    let mut next = now + Duration::seconds(seconds);
+    // Night off: the first tick after the night is its end.
+    if settings.night_interval_minutes == 0 {
+        let at = |date: NaiveDate| local_instant(zone, date, settings.night_to.0);
+        let probe = next.with_timezone(&zone);
+        if in_night(settings, probe.time()) {
+            let end_date = if probe.time() < settings.night_to.0 {
+                probe.date_naive()
+            } else {
+                probe.date_naive() + Duration::days(1)
+            };
+            if let Some(end) = at(end_date) {
+                next = end;
+            }
+        }
+    }
+    // Never sleep through the start of a morning window that still matters.
+    for date in [today, today + Duration::days(1)] {
+        if date == today && state.slept_today {
+            continue;
+        }
+        for w in &settings.windows {
+            if let Some(start) = local_instant(zone, date, w.from.0)
+                && start > now
+                && start < next
+            {
+                next = start;
+                if mode == Mode::NightOff {
+                    mode = Mode::Window;
+                }
+            }
+        }
+    }
+    // A due check runs at its own time.
+    if let Some(check) = state
+        .due_checks
+        .iter()
+        .copied()
+        .filter(|at| *at > now)
+        .min()
+        && check < next
+    {
+        next = check;
+    }
+    (next, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{LocalTime, WindowSettings};
+
+    fn settings() -> SchedulerSettings {
+        SchedulerSettings {
+            jitter_percent: 0,
+            ..SchedulerSettings::default()
+        }
+    }
+    fn riyadh() -> Tz {
+        chrono_tz::Asia::Riyadh
+    }
+    /// A Riyadh wall-clock time on 2 December 2026 (UTC+3 all year).
+    fn at(hm: &str) -> DateTime<Utc> {
+        let time = NaiveTime::parse_from_str(hm, "%H:%M").unwrap_or_default();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap_or_default();
+        local_instant(riyadh(), date, time).unwrap_or_default()
+    }
+    fn minutes(from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
+        (to - from).num_minutes()
+    }
+
+    #[test]
+    fn intervals_follow_window_wake_up_day_night_backoff_and_floor() {
+        let s = settings();
+        let awake = ProfileState {
+            slept_today: true,
+            ..ProfileState::default()
+        };
+        let failing = |failures| ProfileState {
+            failures,
+            ..ProfileState::default()
+        };
+        let cases: [(&str, ProfileState, SchedulerSettings, i64, Mode); 9] = [
+            // Morning window before waking up: the window's 15 minutes.
+            (
+                "06:00",
+                ProfileState::default(),
+                s.clone(),
+                15,
+                Mode::Window,
+            ),
+            // After sleep_synced the window falls back to the day interval.
+            ("06:00", awake.clone(), s.clone(), 60, Mode::Day),
+            ("14:00", ProfileState::default(), s.clone(), 60, Mode::Day),
+            // A day tick close to a window start waits only until the window opens.
+            ("05:00", ProfileState::default(), s.clone(), 30, Mode::Day),
+            // Backoff doubles per failure and stops at the day interval.
+            ("06:00", failing(1), s.clone(), 30, Mode::Backoff),
+            ("06:00", failing(5), s.clone(), 60, Mode::Backoff),
+            // Night off: the night ends at 05:00, before the 05:30 window opens.
+            (
+                "23:30",
+                ProfileState::default(),
+                s.clone(),
+                330,
+                Mode::NightOff,
+            ),
+            (
+                "23:30",
+                ProfileState::default(),
+                SchedulerSettings {
+                    night_interval_minutes: 120,
+                    ..s.clone()
+                },
+                120,
+                Mode::Night,
+            ),
+            // The floor wins over a shorter window interval.
+            (
+                "06:00",
+                ProfileState::default(),
+                SchedulerSettings {
+                    min_interval_minutes: 20,
+                    windows: vec![WindowSettings {
+                        from: LocalTime(NaiveTime::from_hms_opt(5, 30, 0).unwrap_or_default()),
+                        to: LocalTime(NaiveTime::from_hms_opt(10, 30, 0).unwrap_or_default()),
+                        interval_minutes: 20,
+                    }],
+                    jitter_percent: 50,
+                    ..s.clone()
+                },
+                20,
+                Mode::Window,
+            ),
+        ];
+        for (time, state, settings, expected, mode) in cases {
+            let jitter = if settings.jitter_percent > 0 {
+                -1.0
+            } else {
+                0.0
+            };
+            let (next, got) = next_run(at(time), &state, &settings, riyadh(), jitter);
+            assert_eq!(
+                (minutes(at(time), next), got),
+                (expected, mode),
+                "{time} {state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn jitter_spreads_within_its_percentage_and_never_below_the_floor() {
+        let s = SchedulerSettings {
+            jitter_percent: 10,
+            ..settings()
+        };
+        let now = at("14:00");
+        let early = next_run(now, &ProfileState::default(), &s, riyadh(), -1.0).0;
+        let late = next_run(now, &ProfileState::default(), &s, riyadh(), 1.0).0;
+        assert_eq!((minutes(now, early), minutes(now, late)), (54, 66));
+    }
+
+    #[test]
+    fn plan_reads_health_until_waking_then_weight_and_coach_on_its_cadence() {
+        let s = settings();
+        let now = at("06:00");
+        let first = plan(now, &ProfileState::default(), &s);
+        assert_eq!(
+            first,
+            Plan {
+                activities: true,
+                strength: true,
+                health: HealthPlan::Day,
+                coach: true,
+                due_check: false
+            }
+        );
+        let recent = ProfileState {
+            slept_today: true,
+            last_coach_at: Some(now - Duration::minutes(30)),
+            ..ProfileState::default()
+        };
+        let later = plan(now, &recent, &s);
+        assert_eq!((later.health, later.coach), (HealthPlan::WeightOnly, false));
+        // Stride's own calendar write and a due check both refresh Coach early.
+        for state in [
+            ProfileState {
+                coach_changed: true,
+                ..recent.clone()
+            },
+            ProfileState {
+                due_checks: vec![now],
+                ..recent.clone()
+            },
+        ] {
+            assert!(plan(now, &state, &s).coach);
+        }
+        // An expired Connect session leaves only Personal API reads.
+        let connect_paused = plan(
+            now,
+            &ProfileState {
+                connect_paused: true,
+                ..ProfileState::default()
+            },
+            &s,
+        );
+        assert_eq!(
+            (
+                connect_paused.activities,
+                connect_paused.strength,
+                connect_paused.health,
+                connect_paused.coach
+            ),
+            (true, false, HealthPlan::Skip, false)
+        );
+        let both = ProfileState {
+            connect_paused: true,
+            personal_paused: true,
+            ..ProfileState::default()
+        };
+        assert!(plan(now, &both, &s).is_empty());
+        assert_eq!(next_run(now, &both, &s, riyadh(), 0.0).1, Mode::Paused);
+    }
+
+    #[test]
+    fn a_due_check_shortens_the_wait_to_its_own_time() {
+        let s = settings();
+        let state = ProfileState {
+            slept_today: true,
+            due_checks: vec![at("21:00")],
+            ..ProfileState::default()
+        };
+        let (next, _) = next_run(at("20:30"), &state, &s, riyadh(), 0.0);
+        assert_eq!(next, at("21:00"));
+        assert!(plan(at("21:00"), &state, &s).due_check);
+        assert!(!plan(at("20:59"), &state, &s).due_check);
+    }
+
+    #[test]
+    fn windows_follow_daylight_saving_time_in_the_configured_zone() {
+        let berlin = chrono_tz::Europe::Berlin;
+        let s = settings();
+        // 29 March 2026: Berlin moves from UTC+1 to UTC+2 at 02:00 local time.
+        let night = DateTime::parse_from_rfc3339("2026-03-29T00:30:00Z")
+            .map(|t| t.with_timezone(&Utc))
+            .unwrap_or_default();
+        let (next, mode) = next_run(night, &ProfileState::default(), &s, berlin, 0.0);
+        // Night ends at 05:00 CEST = 03:00 UTC, not 04:00 (CET) nor 02:00 (a fixed UTC+3).
+        assert_eq!(next.to_rfc3339(), "2026-03-29T03:00:00+00:00");
+        assert_eq!(mode, Mode::NightOff);
+        let before = DateTime::parse_from_rfc3339("2026-03-29T03:10:00Z")
+            .map(|t| t.with_timezone(&Utc))
+            .unwrap_or_default();
+        let (start, _) = next_run(before, &ProfileState::default(), &s, berlin, 0.0);
+        // The 05:30 window opens at 03:30 UTC that day; the day before it was 04:30 UTC.
+        assert_eq!(start.to_rfc3339(), "2026-03-29T03:30:00+00:00");
+        let day_before = DateTime::parse_from_rfc3339("2026-03-28T04:10:00Z")
+            .map(|t| t.with_timezone(&Utc))
+            .unwrap_or_default();
+        let (start, _) = next_run(day_before, &ProfileState::default(), &s, berlin, 0.0);
+        assert_eq!(start.to_rfc3339(), "2026-03-28T04:30:00+00:00");
+        // A wall-clock time inside the skipped hour resolves to the first valid instant.
+        let skipped = local_instant(
+            berlin,
+            NaiveDate::from_ymd_opt(2026, 3, 29).unwrap_or_default(),
+            NaiveTime::from_hms_opt(2, 30, 0).unwrap_or_default(),
+        );
+        assert_eq!(
+            skipped.map(|t| t.to_rfc3339()),
+            Some("2026-03-29T01:00:00+00:00".into())
+        );
+    }
+
+    /// Garmin requests per import, as the adapters issue them (token exchanges included).
+    const ACTIVITIES: u32 = 2;
+    const HEALTH_DAY: u32 = 9;
+    const WEIGHT: u32 = 2;
+    const COACH: u32 = 4;
+    /// The morning budget: 05:30 to 10:30 at 15 minutes, waking up at 07:40.
+    const MORNING_BUDGET: u32 = 160;
+
+    #[test]
+    fn a_morning_stays_within_its_request_budget() {
+        let s = settings();
+        let mut now = at("05:30");
+        let mut state = ProfileState::default();
+        let (mut ticks, mut requests) = (0, 0);
+        while now < at("10:30") {
+            let planned = plan(now, &state, &s);
+            requests += u32::from(planned.activities) * ACTIVITIES
+                + match planned.health {
+                    HealthPlan::Day => HEALTH_DAY,
+                    HealthPlan::WeightOnly => WEIGHT,
+                    HealthPlan::Skip => 0,
+                }
+                + u32::from(planned.coach) * COACH;
+            if planned.coach {
+                state.last_coach_at = Some(now);
+            }
+            // The day import at the first tick after waking records sleep_synced.
+            if planned.health == HealthPlan::Day && now >= at("07:40") {
+                state.slept_today = true;
+            }
+            ticks += 1;
+            now = next_run(now, &state, &s, riyadh(), 0.0).0;
+        }
+        // Ten 15-minute ticks up to the one that sees the sleep, then hourly.
+        assert_eq!(ticks, 12);
+        assert!(requests <= MORNING_BUDGET, "{requests}");
+        assert_eq!(
+            requests,
+            10 * (ACTIVITIES + HEALTH_DAY) + 2 * (ACTIVITIES + WEIGHT) + 3 * COACH
+        );
+    }
+}

@@ -52,6 +52,9 @@ struct SamplesInput {
     offset: Option<usize>,
 }
 
+/// Longest wait for background sync to finish its current Garmin request and let go.
+const BACKGROUND_YIELD_SECONDS: u64 = 20;
+
 #[derive(Clone)]
 pub(super) struct HistoryMcp {
     /// Fixed local profile for stdio; HTTP resolves the profile per authenticated request.
@@ -60,14 +63,14 @@ pub(super) struct HistoryMcp {
     default_limit: usize,
     blocking_gate: Arc<Semaphore>,
     /// One Garmin operation per process; a second caller is told to read the draft state.
-    network_gate: Arc<Semaphore>,
+    network_gate: Arc<super::network_gate::NetworkGate>,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router]
 impl HistoryMcp {
     pub(super) fn network_busy(&self) -> bool {
-        self.network_gate.available_permits() == 0
+        self.network_gate.busy()
     }
     pub(super) fn new(
         profile: AuthenticatedHistory,
@@ -80,7 +83,7 @@ impl HistoryMcp {
             max_health_days,
             default_limit,
             blocking_gate: Arc::new(Semaphore::new(blocking_threads)),
-            network_gate: Arc::new(Semaphore::new(1)),
+            network_gate: super::network_gate::NetworkGate::new(),
             tool_router: Self::tool_router()
                 + Self::workout_tools()
                 + Self::benchmark_tools()
@@ -244,6 +247,10 @@ pub(super) struct AuthenticatedHistory {
     pub health: HealthService,
     pub workouts: crate::workouts::WorkoutService,
     pub benchmarks: crate::workouts::benchmarks::BenchmarkService,
+    pub events: crate::events::SqliteEvents,
+    pub scheduler: crate::scheduler::SqliteScheduler,
+    /// `[scheduler] enabled` and this profile's grant: the HTTP server syncs it in the background.
+    pub background_sync: bool,
     /// None keeps the profile read-only towards Garmin.
     pub garmin: Option<GarminAccess>,
 }
@@ -253,7 +260,7 @@ impl HistoryMcp {
         default_limit: usize,
         max_health_days: usize,
         blocking_gate: Arc<Semaphore>,
-        network_gate: Arc<Semaphore>,
+        network_gate: Arc<super::network_gate::NetworkGate>,
     ) -> Self {
         Self {
             local: None,
@@ -294,14 +301,18 @@ impl HistoryMcp {
             .await
             .map_err(|_| ErrorData::internal_error("history service is shutting down", None))
     }
-    /// Claim the single Garmin slot without waiting; a busy answer tells the model to re-read state.
-    pub(super) fn network_permit(&self) -> Result<OwnedSemaphorePermit, ErrorData> {
-        self.network_gate.clone().try_acquire_owned().map_err(|_| {
-            ErrorData::internal_error(
-                "another Garmin operation is running on this server; read the draft state before retrying",
-                Some(serde_json::json!({"outcome":"busy"})),
-            )
-        })
+    /// Claim the single Garmin slot; a busy answer tells the model to re-read state. Background
+    /// sync holding the slot yields at its next window, so only it is waited for, briefly.
+    pub(super) async fn network_permit(&self) -> Result<OwnedSemaphorePermit, ErrorData> {
+        self.network_gate
+            .claim(std::time::Duration::from_secs(BACKGROUND_YIELD_SECONDS))
+            .await
+            .ok_or_else(|| {
+                ErrorData::internal_error(
+                    "another Garmin operation is running on this server; read the draft state before retrying",
+                    Some(serde_json::json!({"outcome":"busy"})),
+                )
+            })
     }
 }
 
@@ -337,7 +348,8 @@ pub(super) fn history_error(error: HistoryError) -> ErrorData {
     match error {
         HistoryError::InvalidLimit { .. }
         | HistoryError::InvalidPeriod
-        | HistoryError::InvalidQuery(_) => ErrorData::invalid_params(error.to_string(), None),
+        | HistoryError::InvalidQuery(_)
+        | HistoryError::NotStored => ErrorData::invalid_params(error.to_string(), None),
         HistoryError::Upstream(_) => ErrorData::internal_error("Garmin is unavailable", None),
         HistoryError::Storage(_) => {
             tracing::error!(error = %error, "history query failed");

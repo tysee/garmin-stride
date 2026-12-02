@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::{fs, net::TcpListener, process::Stdio, sync::Arc, time::Duration};
 
 /// Tools that may contact Garmin; everything else stays local.
-pub(super) const GARMIN_TOOLS: [&str; 17] = [
+pub(super) const GARMIN_TOOLS: [&str; 18] = [
     "sync_coach_v1",
     "reschedule_coach_session_v1",
     "reconcile_coach_reschedule_v1",
@@ -26,6 +26,7 @@ pub(super) const GARMIN_TOOLS: [&str; 17] = [
     "sync_health_v1",
     "sync_strength_v1",
     "sync_activity_sets_v1",
+    "sync_activity_details_v1",
     "sync_workouts_v1",
     "refresh_workout_v1",
     "list_garmin_devices_v1",
@@ -427,7 +428,7 @@ async fn stdio_flag_enables_benchmark_save_and_reconcile() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn registry_migration_adds_the_grant_and_the_cli_toggles_it() -> Result<()> {
+fn registry_migration_adds_the_grants_and_the_cli_toggles_them() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new()?;
     let path = fixture.settings.registry_database().path;
@@ -461,10 +462,27 @@ fn registry_migration_adds_the_grant_and_the_cli_toggles_it() -> Result<()> {
     let db = rusqlite::Connection::open(&path)?;
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        2
+        3
     );
     assert_eq!(
         users(&fixture, &["list"])?["users"][0]["garmin_writes"],
+        false
+    );
+    // Background sync (issue #9) is a separate grant, off for existing users.
+    assert_eq!(
+        users(&fixture, &["list"])?["users"][0]["background_sync"],
+        false
+    );
+    assert_eq!(
+        users(&fixture, &["allow-background-sync", "legacy"])?["background_sync"],
+        true
+    );
+    assert_eq!(
+        users(&fixture, &["list"])?["users"][0]["background_sync"],
+        true
+    );
+    assert_eq!(
+        users(&fixture, &["deny-background-sync", "legacy"])?["background_sync"],
         false
     );
     assert_eq!(

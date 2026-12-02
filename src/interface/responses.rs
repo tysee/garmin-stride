@@ -1,7 +1,7 @@
 //! src/interface/responses.rs maps history domain records into the v1 JSON
 //! contract shared by the CLI and MCP tools, including explicit integration status.
 
-use crate::history::{Activity, HistorySummary};
+use crate::history::{Activity, ActivityDetailsView, HistorySummary};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -65,4 +65,73 @@ impl From<Vec<Activity>> for ActivityPage {
             activities: activities.into_iter().map(Into::into).collect(),
         }
     }
+}
+
+/// v1 per-activity details: every value is nullable and absent readings are null, never 0.
+/// `status` is `available` when Garmin reported at least one value, `no_data` when an import
+/// found none and `not_synced` when no import has stored details for this activity yet.
+pub(super) fn activity_details(view: ActivityDetailsView) -> serde_json::Value {
+    let ActivityDetailsView {
+        activity,
+        details,
+        workout_name,
+    } = view;
+    let status = match &details {
+        None => "not_synced",
+        Some(stored) if stored.details.is_empty() => "no_data",
+        Some(_) => "available",
+    };
+    let synced_at = details.as_ref().map(|d| d.synced_at.clone());
+    let d = details.map(|d| d.details).unwrap_or_default();
+    let [z1, z2, z3, z4, z5] = d.hr_zones_seconds;
+    serde_json::json!({
+        "activity": ActivityResponse::from(activity),
+        "details": {
+            "status": status,
+            "synced_at": synced_at,
+            "heart_rate": {"avg_bpm": d.avg_hr_bpm, "max_bpm": d.max_hr_bpm},
+            "hr_zones_seconds": {"z1": z1, "z2": z2, "z3": z3, "z4": z4, "z5": z5},
+            "calories_kcal": d.calories_kcal,
+            "training_effect": {
+                "aerobic": d.aerobic_training_effect,
+                "anaerobic": d.anaerobic_training_effect,
+                "label": d.training_effect_label,
+            },
+            "training_load": d.training_load,
+            "workout_id": d.workout_id,
+            "workout_name": workout_name,
+        },
+        "scope": "local_snapshot",
+    })
+}
+
+/// One journal event as models, the CLI and webhook receivers see it. The payload is the
+/// whitelisted `data` only; delivery fields describe this server's webhook attempts.
+pub(super) fn event(event: &crate::events::Event) -> serde_json::Value {
+    serde_json::json!({
+        "seq": event.seq,
+        "event_id": event.event_id,
+        "type": event.kind.as_str(),
+        "occurred_at": event.occurred_at,
+        "date": event.date,
+        "data": event.data,
+        "delivery": {
+            "state": event.state.as_str(),
+            "attempts": event.attempts,
+            "last_status": event.last_status,
+            "next_attempt_at": event.next_attempt_at,
+            "delivered_at": event.delivered_at,
+        },
+    })
+}
+
+/// A page of events with the cursor for the next read.
+pub(super) fn event_page(events: &[crate::events::Event], limit: usize) -> serde_json::Value {
+    serde_json::json!({
+        "events": events.iter().map(event).collect::<Vec<_>>(),
+        "next_after_seq": events.last().map(|e| e.seq),
+        "more": events.len() == limit,
+        "retention_days": crate::events::RETENTION_DAYS,
+        "scope": "local_journal",
+    })
 }

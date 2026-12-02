@@ -160,6 +160,22 @@ impl SqliteHealth {
         })
     }
 }
+/// Waking up (sleep with an end time) and weigh-in timestamps; nothing else leaves the day.
+fn signals(day: &HealthDay) -> crate::events::DaySignals {
+    let section = |metric: Metric| day.sections.iter().find(|s| s.metric == metric);
+    crate::events::DaySignals {
+        woke_up: section(Metric::Sleep)
+            .is_some_and(|s| s.records.iter().any(|r| r.values.contains_key("end_time"))),
+        weigh_ins: section(Metric::Weight)
+            .map(|s| {
+                s.records
+                    .iter()
+                    .filter_map(|r| r.observed_at.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
 fn storage(error: anyhow::Error) -> HealthError {
     HealthError::Storage(error.into())
 }
@@ -196,13 +212,7 @@ struct Write {
 }
 impl Write {
     fn save(&mut self, day: &HealthDay, samples: &[(Metric, Vec<Sample>)]) -> Result<()> {
-        let document = serde_json::to_string(&DayDocument::from(day.clone()))?;
-        ensure!(
-            document.len() <= 262144,
-            "health summary exceeds storage bound"
-        );
-        self.connection.execute("INSERT INTO health_days VALUES (?1, ?2, ?3) ON CONFLICT(date) DO UPDATE SET synced_at = excluded.synced_at, document = excluded.document",
-            params![day.date.to_string(), day.synced_at, document])?;
+        self.save_summary(day, &day.synced_at)?;
         self.connection.execute(
             "DELETE FROM health_samples WHERE date = ?1",
             [day.date.to_string()],
@@ -224,6 +234,38 @@ impl Write {
         }
         Ok(())
     }
+    fn save_summary(&mut self, day: &HealthDay, at: &str) -> Result<()> {
+        // Events compare the replaced snapshot with the new one inside this transaction.
+        let previous = self
+            .connection
+            .query_row(
+                "SELECT document FROM health_days WHERE date = ?1",
+                [day.date.to_string()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|text| -> Result<HealthDay> {
+                serde_json::from_str::<DayDocument>(&text)?.try_into()
+            })
+            .transpose()?;
+        let date = day.date.to_string();
+        for event in crate::events::health_day_events(
+            &date,
+            at,
+            previous.as_ref().map(signals).as_ref(),
+            &signals(day),
+        ) {
+            crate::events::record(&self.connection, &event)?;
+        }
+        let document = serde_json::to_string(&DayDocument::from(day.clone()))?;
+        ensure!(
+            document.len() <= 262144,
+            "health summary exceeds storage bound"
+        );
+        self.connection.execute("INSERT INTO health_days VALUES (?1, ?2, ?3) ON CONFLICT(date) DO UPDATE SET synced_at = excluded.synced_at, document = excluded.document",
+            params![day.date.to_string(), day.synced_at, document])?;
+        Ok(())
+    }
 }
 impl HealthWrite for Write {
     fn replace(
@@ -232,6 +274,9 @@ impl HealthWrite for Write {
         samples: &[(Metric, Vec<Sample>)],
     ) -> Result<(), HealthError> {
         self.save(day, samples).map_err(storage)
+    }
+    fn replace_summary(&mut self, day: &HealthDay, at: &str) -> Result<(), HealthError> {
+        self.save_summary(day, at).map_err(storage)
     }
     fn commit(self: Box<Self>) -> Result<(), HealthError> {
         self.connection

@@ -4,14 +4,16 @@
 mod domain;
 mod service;
 mod sqlite;
+mod sqlite_details;
 mod sqlite_write;
 
 pub use domain::{
-    Activity, ActivityPeriod, ActivityQuery, ActivitySearchPage, HistoryError, HistorySummary,
-    PeriodProgress, PeriodSync, SyncSummary,
+    Activity, ActivityDetails, ActivityDetailsView, ActivityPeriod, ActivityQuery,
+    ActivitySearchPage, HistoryError, HistorySummary, PeriodProgress, PeriodSync,
+    RECENT_ACTIVITY_HOURS, StoredDetails, SyncSummary,
 };
 pub use service::{
-    ActivityPageSource, ActivityPeriodSource, ActivitySource, HistoryRepository, HistoryService,
-    HistoryWrite,
+    ActivityDetailsSource, ActivityPageSource, ActivityPeriodSource, ActivitySource,
+    HistoryRepository, HistoryService, HistoryWrite,
 };
 pub use sqlite::SqliteHistory;

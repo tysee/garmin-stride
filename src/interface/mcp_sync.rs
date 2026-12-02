@@ -58,6 +58,13 @@ struct ActivitySetsSync {
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ActivityDetailsSync {
+    /// Garmin ID of an activity already stored locally.
+    garmin_id: String,
+    user_request: String,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct LibrarySync {
     limit: usize,
     offset: Option<usize>,
@@ -252,6 +259,37 @@ impl HistoryMcp {
                 "activity": ActivityResponse::from(activity),
                 "sets": ActivitySetsDocument::from(sets),
             }))
+        })
+        .await
+    }
+    #[tool(
+        description = "Explicitly re-read one stored activity's details from Garmin Connect by ID (summary and heart-rate zone times; two reads) and store them; values this read lacks keep earlier imports. Requires the Garmin grant and Connect session. Activity syncs already store details reported in the activity list, so use this only when get_activity_details_v1 shows not_synced or missing zones. Returns the same document as get_activity_details_v1. Quote the user's sync request.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn sync_activity_details_v1(
+        &self,
+        Parameters(input): Parameters<ActivityDetailsSync>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        request(&input.user_request)?;
+        self.garmin_call(&context, move |profile, access| {
+            let api = ConnectApi::connect(&access.settings, &access.auth).map_err(upstream)?;
+            let view = profile
+                .history
+                .sync_details(&api, &input.garmin_id, now)
+                .map_err(|error| match error {
+                    HistoryError::InvalidQuery(message) => WorkoutError::InvalidInput(message),
+                    HistoryError::NotStored => WorkoutError::InvalidInput(
+                        "activity is not stored locally; sync activities first",
+                    ),
+                    other => history(other),
+                })?;
+            Ok(super::responses::activity_details(view))
         })
         .await
     }

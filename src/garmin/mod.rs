@@ -1,6 +1,7 @@
 //! src/garmin/mod.rs exposes Garmin adapters for CLI composition.
 //! HTTP details and remote DTOs stay inside this feature boundary.
 
+mod activity_details;
 mod doctor;
 mod health;
 mod health_decode;
@@ -9,11 +10,11 @@ mod health_samples;
 #[cfg(test)]
 mod health_tests;
 mod http;
-pub use http::check_client;
+pub use http::{check_client, refused_credential};
 mod pacing;
 mod personal;
 pub use doctor::{CertificateVariable, NetworkReport, Probe, ProbeOutcome, diagnose};
-pub use health::GarminHealth;
+pub use health::{GarminHealth, GarminWeight};
 pub use personal::PersonalApi;
 
 mod connect;
@@ -34,3 +35,5 @@ mod benchmarks;
 pub use benchmarks::GarminBenchmarks;
 
 mod coach;
+mod sample;
+pub use sample::{SampleClient, SampleKind, SampleRequest, sample, shape};

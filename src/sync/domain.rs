@@ -44,6 +44,21 @@ impl Step {
     }
 }
 
+/// Who started a run: a person (CLI, menu, MCP) or the background scheduler.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Trigger {
+    Manual,
+    Scheduler,
+}
+impl Trigger {
+    pub fn key(self) -> &'static str {
+        match self {
+            Trigger::Manual => "manual",
+            Trigger::Scheduler => "scheduler",
+        }
+    }
+}
+
 /// An inclusive period of Garmin calendar dates, validated before any I/O.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Period {

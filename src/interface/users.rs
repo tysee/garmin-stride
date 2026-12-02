@@ -36,6 +36,10 @@ pub(super) enum UsersCommand {
     AllowGarminWrites { user: String },
     /// Return this user's MCP client to local drafts only.
     DenyGarminWrites { user: String },
+    /// Let `serve --transport http` synchronize this profile in the background ([scheduler] enabled too).
+    AllowBackgroundSync { user: String },
+    /// Stop background synchronization of this profile; manual and MCP syncs are unchanged.
+    DenyBackgroundSync { user: String },
     /// Issue a random key into a new private file, never stdout.
     IssueKey {
         user: String,
@@ -89,6 +93,25 @@ pub(super) fn run(command: UsersCommand, settings: &Settings, output: Output<'_>
                 "Garmin writes denied; the model can only write local drafts.",
             )
         }
+        UsersCommand::AllowBackgroundSync { user } => {
+            access()?.set_background_sync(&user, true)?;
+            let note = if settings.scheduler.enabled {
+                "Background sync allowed; the HTTP server picks it up at its next scheduler pass."
+            } else {
+                "Background sync allowed; it starts only once [scheduler] enabled = true in the configuration."
+            };
+            output.message(
+                &json!({"user":user,"background_sync":true,"scheduler_enabled":settings.scheduler.enabled}),
+                note,
+            )
+        }
+        UsersCommand::DenyBackgroundSync { user } => {
+            access()?.set_background_sync(&user, false)?;
+            output.message(
+                &json!({"user":user,"background_sync":false}),
+                "Background sync denied; this profile syncs only on request.",
+            )
+        }
         UsersCommand::Add { user, profile } => {
             register_profile(settings, &user, &profile, false)?;
             output.message(
@@ -100,16 +123,21 @@ pub(super) fn run(command: UsersCommand, settings: &Settings, output: Output<'_>
             let users = access()?.users()?;
             let rows: Vec<_> = users
                 .iter()
-                .map(|u| json!({"user":u.name,"enabled":u.enabled,"garmin_writes":u.garmin_writes,"database_path":u.database_path}))
+                .map(|u| json!({"user":u.name,"enabled":u.enabled,"garmin_writes":u.garmin_writes,"background_sync":u.background_sync,"database_path":u.database_path}))
                 .collect();
             let text = users
                 .iter()
                 .map(|u| {
                     format!(
-                        "{}: {}, Garmin writes {}",
+                        "{}: {}, Garmin writes {}, background sync {}",
                         u.name,
                         if u.enabled { "enabled" } else { "disabled" },
-                        if u.garmin_writes { "allowed" } else { "denied" }
+                        if u.garmin_writes { "allowed" } else { "denied" },
+                        if u.background_sync {
+                            "allowed"
+                        } else {
+                            "denied"
+                        }
                     )
                 })
                 .collect::<Vec<_>>()
@@ -194,6 +222,7 @@ pub(super) fn register_profile(
         session_path,
         enabled: true,
         garmin_writes: false,
+        background_sync: false,
     };
     let access = service(settings)?;
     if resume {

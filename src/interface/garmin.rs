@@ -45,6 +45,36 @@ pub(super) enum GarminCommand {
         #[arg(long, requires = "start")]
         end: Option<NaiveDate>,
     },
+    /// Re-read one stored activity's details (heart rate, zones, Training Effect) by ID.
+    Details { id: String },
+    /// Print only the key/type tree of one Garmin response (no values); nothing is stored.
+    Sample {
+        #[arg(long, value_enum)]
+        kind: SampleKindArg,
+        /// Garmin activity ID for activity, hr-zones and exercise-sets.
+        #[arg(long)]
+        id: Option<u64>,
+        /// Garmin calendar date (YYYY-MM-DD): required for weight, optional for activity-list.
+        #[arg(long)]
+        date: Option<crate::health::Date>,
+        /// Client for activity-list and weight; per-activity kinds always use Connect.
+        #[arg(long, value_enum, default_value = "personal")]
+        client: SampleClientArg,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(super) enum SampleKindArg {
+    ActivityList,
+    Activity,
+    HrZones,
+    ExerciseSets,
+    Weight,
+}
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(super) enum SampleClientArg {
+    Personal,
+    Connect,
 }
 
 pub(super) fn run(
@@ -99,6 +129,46 @@ pub(super) fn run(
             use crate::workouts::WorkoutGateway;
             let api = crate::garmin::ConnectApi::connect(&settings.garmin, &settings.garmin_auth)?;
             output.devices(api.devices()?)
+        }
+        GarminCommand::Details { id } => {
+            let api = crate::garmin::ConnectApi::connect(&settings.garmin, &settings.garmin_auth)?;
+            let history = super::cli::history(settings)?;
+            let view = history.sync_details(&api, &id, || {
+                Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+            })?;
+            let text = super::output::details_text(&view);
+            output.message(&super::responses::activity_details(view), &text)
+        }
+        GarminCommand::Sample {
+            kind,
+            id,
+            date,
+            client,
+        } => {
+            use crate::garmin::{SampleClient, SampleKind, SampleRequest};
+            let request = SampleRequest {
+                kind: match kind {
+                    SampleKindArg::ActivityList => SampleKind::ActivityList,
+                    SampleKindArg::Activity => SampleKind::Activity,
+                    SampleKindArg::HrZones => SampleKind::HrZones,
+                    SampleKindArg::ExerciseSets => SampleKind::ExerciseSets,
+                    SampleKindArg::Weight => SampleKind::Weight,
+                },
+                client: match client {
+                    SampleClientArg::Personal => SampleClient::Personal,
+                    SampleClientArg::Connect => SampleClient::Connect,
+                },
+                id,
+                date,
+            };
+            let tree = crate::garmin::sample(
+                &settings.garmin,
+                &settings.garmin_auth,
+                secrets.require("GARMIN_PERSONAL_API_KEY").ok(),
+                &request,
+            )?;
+            let text = serde_json::to_string_pretty(&tree)?;
+            output.message(&json!({"shape": tree, "values_included": false}), &text)
         }
         GarminCommand::Check => {
             let api = PersonalApi::connect(

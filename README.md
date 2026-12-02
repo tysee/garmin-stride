@@ -123,7 +123,8 @@ revision, journals the write and verifies Garmin's response by reading it back.
 Coach remains the calendar interface. Stride edits individual workout definitions and,
 on your explicit instruction, moves one scheduled session to another date; it does
 not shift the rest of a plan, change Coach preferences or replace Garmin's adaptive
-algorithm. Nothing adjusts itself in the background. Read the complete
+algorithm. Nothing adjusts itself in the background: optional
+[background sync](docs/background-and-webhooks.md) only imports. Read the complete
 [Coach workflow](docs/coach.md) and [workout save/delivery flow](docs/workouts.md).
 
 ## Credentials and privacy
@@ -132,6 +133,8 @@ algorithm. Nothing adjusts itself in the background. Read the complete
 - A **Connect session** reads readiness, strength sets, workouts, Coach and devices,
   and supports explicit workout and benchmark writes through unofficial endpoints.
 - A **Stride access key** authenticates HTTP MCP clients to one local profile.
+- An optional **webhook secret** signs the event notifications Stride sends to a
+  receiver you run; it lives only in the profile's private `garmin.env`.
 
 Health imports need both Garmin credentials. Local MCP reads and local drafts are
 available by default; agent access to Garmin requires an administrator grant.
@@ -142,7 +145,8 @@ Your assistant's client and model provider receive the data it reads. See
 ## Documentation
 
 Start with the [usage guide index](docs/README.md): setup, CLI, history and health,
-Coach, workouts, benchmarks, MCP access, deployment and upgrades.
+Coach, workouts, benchmarks, MCP access, background sync and webhooks, deployment and
+upgrades.
 
 ## Contributing
 

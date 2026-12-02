@@ -16,6 +16,8 @@ pub struct User {
     pub enabled: bool,
     /// Whether this user's MCP client may save, reconcile and deliver to Garmin on request.
     pub garmin_writes: bool,
+    /// Whether `serve --transport http` may synchronize this profile on its own schedule.
+    pub background_sync: bool,
 }
 
 /// Safe key metadata shown to administrators without the credential or its hash.

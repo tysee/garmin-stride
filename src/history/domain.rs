@@ -12,7 +12,77 @@ pub struct Activity {
     pub started_at: String,
     pub duration_seconds: f64,
     pub distance_meters: Option<f64>,
+    /// Physiology Garmin returned with the summary during an import; local summary reads
+    /// leave it `None` and read stored details separately.
+    pub details: Option<ActivityDetails>,
 }
+
+/// Per-activity physiology exactly as Garmin reported it. A value Garmin did not report stays
+/// `None`, never zero. Heart-rate zone times are seconds in zones 1..=5.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActivityDetails {
+    pub avg_hr_bpm: Option<f64>,
+    pub max_hr_bpm: Option<f64>,
+    pub hr_zones_seconds: [Option<f64>; 5],
+    pub calories_kcal: Option<f64>,
+    pub aerobic_training_effect: Option<f64>,
+    pub anaerobic_training_effect: Option<f64>,
+    pub training_effect_label: Option<String>,
+    pub training_load: Option<f64>,
+    /// The Garmin workout this activity was recorded from, when Garmin links one.
+    pub workout_id: Option<u64>,
+}
+
+impl ActivityDetails {
+    /// Whether Garmin reported none of the supported values.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    /// Fill values a newer read did not report from an older one; a reported value wins.
+    pub fn merged_over(self, older: &Self) -> Self {
+        let mut zones = self.hr_zones_seconds;
+        for (zone, old) in zones.iter_mut().zip(older.hr_zones_seconds) {
+            *zone = zone.or(old);
+        }
+        Self {
+            avg_hr_bpm: self.avg_hr_bpm.or(older.avg_hr_bpm),
+            max_hr_bpm: self.max_hr_bpm.or(older.max_hr_bpm),
+            hr_zones_seconds: zones,
+            calories_kcal: self.calories_kcal.or(older.calories_kcal),
+            aerobic_training_effect: self
+                .aerobic_training_effect
+                .or(older.aerobic_training_effect),
+            anaerobic_training_effect: self
+                .anaerobic_training_effect
+                .or(older.anaerobic_training_effect),
+            training_effect_label: self
+                .training_effect_label
+                .or_else(|| older.training_effect_label.clone()),
+            training_load: self.training_load.or(older.training_load),
+            workout_id: self.workout_id.or(older.workout_id),
+        }
+    }
+}
+
+/// Stored details of one activity and when they were imported.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredDetails {
+    pub synced_at: String,
+    pub details: ActivityDetails,
+}
+
+/// One stored activity with its details, if imported, and the full name of the library
+/// workout its `workout_id` names, when that workout is in the local library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivityDetailsView {
+    pub activity: Activity,
+    pub details: Option<StoredDetails>,
+    pub workout_name: Option<String>,
+}
+
+/// A newly imported activity counts as new (an `activity_created` event) only when it started
+/// at most this many hours before the import, so a first import of a long period stays quiet.
+pub const RECENT_ACTIVITY_HOURS: i64 = 48;
 
 /// The number of activity summaries currently stored locally.
 #[derive(Debug, PartialEq)]
@@ -32,6 +102,8 @@ pub enum HistoryError {
     InvalidQuery(&'static str),
     #[error("Garmin request failed: {0}")]
     Upstream(String),
+    #[error("activity is not stored locally; sync activities first")]
+    NotStored,
     #[error("local history storage is unavailable")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

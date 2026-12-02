@@ -7,12 +7,12 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use super::{
-    Activity, ActivityQuery, ActivitySearchPage, HistoryError, HistoryRepository, HistorySummary,
-    HistoryWrite, SyncSummary,
+    Activity, ActivityDetailsView, ActivityQuery, ActivitySearchPage, HistoryError,
+    HistoryRepository, HistorySummary, HistoryWrite, SyncSummary,
 };
 use crate::config::DatabaseSettings;
 
-const SCHEMA_VERSION: u32 = 13;
+const SCHEMA_VERSION: u32 = 16;
 const INITIAL_SCHEMA: &str = include_str!("../../migrations/0001_history.sql");
 
 /// SQLite history adapter. Connections are short-lived and never pooled.
@@ -130,8 +130,27 @@ impl SqliteHistory {
                     "../../migrations/0013_coach_calendar_writes.sql"
                 ))
                 .context("applying Coach calendar write journal migration")?;
-            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            transaction.pragma_update(None, "user_version", 13)?;
         }
+        if version < 14 {
+            transaction
+                .execute_batch(include_str!("../../migrations/0014_activity_details.sql"))
+                .context("applying activity details migration")?;
+            transaction.pragma_update(None, "user_version", 14)?;
+        }
+        if version < 15 {
+            transaction
+                .execute_batch(include_str!("../../migrations/0015_events.sql"))
+                .context("applying event journal migration")?;
+            transaction.pragma_update(None, "user_version", 15)?;
+        }
+        if version < 16 {
+            transaction
+                .execute_batch(include_str!("../../migrations/0016_scheduler.sql"))
+                .context("applying background scheduler migration")?;
+            transaction.pragma_update(None, "user_version", 16)?;
+        }
+        debug_assert_eq!(SCHEMA_VERSION, 16);
         transaction.commit().context("committing history migration")
     }
 
@@ -198,6 +217,7 @@ impl SqliteHistory {
                     started_at: row.get(3)?,
                     duration_seconds: row.get(4)?,
                     distance_meters: row.get(5)?,
+                    details: None,
                 })
             })
             .context("reading activity page")?;
@@ -206,25 +226,30 @@ impl SqliteHistory {
     }
 
     fn read_activity(&self, garmin_id: &str) -> Result<Option<Activity>> {
-        self.connection()?
-            .query_row(
-                "SELECT garmin_id, name, sport, started_at, duration_seconds, distance_meters
-             FROM activities WHERE garmin_id = ?1",
-                [garmin_id],
-                |row| {
-                    Ok(Activity {
-                        garmin_id: row.get(0)?,
-                        name: row.get(1)?,
-                        sport: row.get(2)?,
-                        started_at: row.get(3)?,
-                        duration_seconds: row.get(4)?,
-                        distance_meters: row.get(5)?,
-                    })
-                },
-            )
-            .optional()
-            .context("reading stored activity")
+        read_activity_in(&self.connection()?, garmin_id)
     }
+}
+
+fn read_activity_in(connection: &Connection, garmin_id: &str) -> Result<Option<Activity>> {
+    connection
+        .query_row(
+            "SELECT garmin_id, name, sport, started_at, duration_seconds, distance_meters
+             FROM activities WHERE garmin_id = ?1",
+            [garmin_id],
+            |row| {
+                Ok(Activity {
+                    garmin_id: row.get(0)?,
+                    name: row.get(1)?,
+                    sport: row.get(2)?,
+                    started_at: row.get(3)?,
+                    duration_seconds: row.get(4)?,
+                    distance_meters: row.get(5)?,
+                    details: None,
+                })
+            },
+        )
+        .optional()
+        .context("reading stored activity")
 }
 
 impl HistoryRepository for SqliteHistory {
@@ -274,6 +299,7 @@ impl HistoryRepository for SqliteHistory {
                     started_at: r.get(3)?,
                     duration_seconds: r.get(4)?,
                     distance_meters: r.get(5)?,
+                    details: None,
                 })
             })?;
             Ok(ActivitySearchPage {
@@ -300,5 +326,27 @@ impl HistoryRepository for SqliteHistory {
     fn find(&self, garmin_id: &str) -> Result<Option<Activity>, HistoryError> {
         self.read_activity(garmin_id)
             .map_err(|error| HistoryError::Storage(error.into()))
+    }
+
+    fn details(&self, garmin_id: &str) -> Result<Option<ActivityDetailsView>, HistoryError> {
+        let read = || -> Result<Option<ActivityDetailsView>> {
+            let mut db = self.connection()?;
+            // One snapshot for the summary, its details and the linked workout name.
+            let tx = db.transaction()?;
+            let Some(activity) = read_activity_in(&tx, garmin_id)? else {
+                return Ok(None);
+            };
+            let details = super::sqlite_details::read(&tx, garmin_id)?;
+            let workout_name = match details.as_ref().and_then(|d| d.details.workout_id) {
+                Some(id) => super::sqlite_details::workout_name(&tx, id)?,
+                None => None,
+            };
+            Ok(Some(ActivityDetailsView {
+                activity,
+                details,
+                workout_name,
+            }))
+        };
+        read().map_err(|e| HistoryError::Storage(e.into()))
     }
 }

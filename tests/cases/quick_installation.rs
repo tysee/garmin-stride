@@ -277,6 +277,7 @@ fn resumed_registration_refuses_a_different_or_disabled_profile() -> Result<()> 
         session_path: fixture.directory.path().join("session.json"),
         enabled: true,
         garmin_writes: false,
+        background_sync: false,
     };
     access.add_or_match(&user)?;
     access.add_or_match(&user)?;

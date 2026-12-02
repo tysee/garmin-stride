@@ -106,3 +106,64 @@ impl Output<'_> {
 fn line(value: &str) -> String {
     value.chars().flat_map(char::escape_debug).collect()
 }
+
+/// Human view of one activity's stored details; missing values read "not reported".
+pub(super) fn details_text(view: &crate::history::ActivityDetailsView) -> String {
+    let a = &view.activity;
+    let mut text = format!(
+        "{} | {} | {} | {}\n",
+        a.garmin_id, a.name, a.sport, a.started_at
+    );
+    let Some(stored) = &view.details else {
+        text.push_str("Details: not synced yet (stride garmin details ID imports them).");
+        return text;
+    };
+    let d = &stored.details;
+    if d.is_empty() {
+        let _ = write!(
+            text,
+            "Details: Garmin reported none (synced {}).",
+            stored.synced_at
+        );
+        return text;
+    }
+    let show = |value: Option<f64>, unit: &str| {
+        value.map_or_else(|| "not reported".to_owned(), |v| format!("{v:.1}{unit}"))
+    };
+    let _ = writeln!(
+        text,
+        "Heart rate: avg {}, max {}",
+        show(d.avg_hr_bpm, " bpm"),
+        show(d.max_hr_bpm, " bpm")
+    );
+    let zones: Vec<String> = d
+        .hr_zones_seconds
+        .iter()
+        .enumerate()
+        .map(|(i, z)| format!("Z{} {}", i + 1, show(z.map(|s| s / 60.0), " min")))
+        .collect();
+    let _ = writeln!(text, "Zones: {}", zones.join(", "));
+    let _ = writeln!(text, "Calories: {}", show(d.calories_kcal, " kcal"));
+    let _ = writeln!(
+        text,
+        "Training Effect: aerobic {}, anaerobic {}{}",
+        show(d.aerobic_training_effect, ""),
+        show(d.anaerobic_training_effect, ""),
+        d.training_effect_label
+            .as_deref()
+            .map(|l| format!(" ({l})"))
+            .unwrap_or_default()
+    );
+    let _ = writeln!(text, "Training load: {}", show(d.training_load, ""));
+    match (d.workout_id, &view.workout_name) {
+        (Some(id), Some(name)) => {
+            let _ = writeln!(text, "Workout: {name} (Garmin ID {id})");
+        }
+        (Some(id), None) => {
+            let _ = writeln!(text, "Workout: Garmin ID {id} (not in the local library)");
+        }
+        _ => (),
+    }
+    let _ = write!(text, "Synced: {}", stored.synced_at);
+    text
+}

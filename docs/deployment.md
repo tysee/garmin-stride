@@ -137,6 +137,48 @@ Manual deployment: [systemd unit](../deploy/garmin-stride.service),
 
 </details>
 
+<details>
+<summary>Background sync and the event webhook</summary>
+
+Both are off after installation. On a system install, the server's config is
+`/etc/garmin-stride/config.toml` and the service runs as `garmin-stride`; each
+profile's private files live in its data directory. See
+[Background sync, events and webhooks](background-and-webhooks.md) for what they do.
+
+1. Edit the server config as root: set `[scheduler] enabled = true` and, for a
+   webhook, `[webhook] enabled = true` and `url`. Keep `timezone` an IANA name. Run
+   `stride config check`.
+2. Grant each profile that should sync in the background:
+
+   ```sh
+   stride users allow-background-sync owner
+   ```
+
+3. For a webhook, append the signing secret to the profile's `garmin.env` as the
+   service account, so the file keeps its owner and mode `0600`. `stride config show`
+   prints the profile's absolute `database.path`; `garmin.env` is in the same folder:
+
+   ```sh
+   DIR=/var/lib/garmin-stride/profiles/owner/data   # the folder of database.path
+   sudo -u garmin-stride sh -c 'umask 077; printf "STRIDE_WEBHOOK_SECRET=\"%s\"\n" "$(openssl rand -hex 32)" >> "$1/garmin.env"' _ "$DIR"
+   sudo -u garmin-stride grep STRIDE_WEBHOOK_SECRET "$DIR/garmin.env"   # copy it to the receiver's secret store
+   ```
+
+   Never commit the secret or paste it into an issue or a chat.
+4. Check and restart:
+
+   ```sh
+   stride webhook test --profile owner
+   stride doctor
+   sudo systemctl restart garmin-stride
+   stride scheduler status
+   ```
+
+`journalctl -u garmin-stride` shows `webhook sender started` and any failed passes.
+Failed passes name a cause and an event number, never the URL or the secret.
+
+</details>
+
 ## Podman development
 
 Requires the pinned Podman and, on macOS, a running Podman Machine. Base image

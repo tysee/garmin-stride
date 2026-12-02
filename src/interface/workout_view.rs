@@ -36,7 +36,32 @@ pub(super) fn draft_json(draft: &Draft) -> Value {
     value["workout"] = json!(WorkoutDocument::from(draft.workout.clone()));
     value["source"] = json!(draft.source.clone().map(LibraryDocument::from));
     value["review"] = json!(review(draft));
+    add_name_warning(&mut value, &draft.workout.name);
     value
+}
+/// Additive warning fields when the name is longer than the watch keeps; nothing otherwise.
+pub(super) fn add_name_warning(value: &mut Value, name: &str) {
+    let warning = crate::workouts::watch_name_warning(name);
+    value["warnings"] = json!(
+        warning
+            .as_ref()
+            .map(|_| vec!["name_exceeds_watch_limit"])
+            .unwrap_or_default()
+    );
+    if let Some(warning) = warning {
+        value["name_bytes"] = json!(warning.name_bytes);
+        value["watch_name_limit_bytes"] = json!(warning.limit_bytes);
+        value["watch_name_preview"] = json!(warning.watch_preview);
+    }
+}
+/// One review line for a name the watch will cut; empty when it fits.
+pub(super) fn name_warning_text(name: &str) -> String {
+    crate::workouts::watch_name_warning(name).map_or_else(String::new, |w| {
+        format!(
+            "WARNING: the name is {} bytes; the watch keeps {} (\"{}\"). Shorten it to keep the full name on the watch and in the recorded activity.\n",
+            w.name_bytes, w.limit_bytes, w.watch_preview
+        )
+    })
 }
 pub(super) fn state(state: DraftState) -> &'static str {
     match state {
@@ -99,6 +124,7 @@ pub(super) fn review(draft: &Draft) -> String {
         draft.revision,
         state(draft.state)
     );
+    text.push_str(&name_warning_text(&draft.workout.name));
     if let Some(id) = draft.remote_id {
         text.push_str(&format!("Garmin ID: {id}\n"));
     }

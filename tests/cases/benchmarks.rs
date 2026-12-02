@@ -52,6 +52,8 @@ fn set(position: usize, weight: f64, reps: u32) -> ObservedSet {
         category: None,
         weight_kg: Some(weight),
         repetitions: Some(reps),
+        started_at: None,
+        duration_seconds: None,
     }
 }
 fn observed() -> Result<StrengthImport> {
@@ -83,6 +85,7 @@ fn observed() -> Result<StrengthImport> {
                 ambiguous,
                 set(6, 50.0, 30),
             ],
+            timing_recorded: true,
         }],
     })
 }
@@ -567,11 +570,11 @@ fn benchmark_migration_preserves_existing_workout_drafts() -> Result<()> {
     crate::workouts::seed_draft(&f)?;
     let db = rusqlite::Connection::open(&f.settings.database.path)?;
     // A real schema-5 database has neither the benchmark tables nor the MCP request journal.
-    db.execute_batch("DROP TABLE coach_calendar_writes; DROP TABLE coach_reschedules; DROP TABLE sync_run_steps; DROP TABLE sync_run_windows; DROP TABLE sync_runs; DROP INDEX workout_library_standalone; DROP TABLE coach_snapshots; ALTER TABLE workout_drafts DROP COLUMN explanation; DROP INDEX activities_sport_chronological; DROP TABLE benchmark_drafts; DROP TABLE strength_imports; DROP TABLE strength_sessions; DROP TABLE benchmark_catalog; ALTER TABLE workout_drafts DROP COLUMN mcp_request; ALTER TABLE workout_deliveries DROP COLUMN mcp_request; PRAGMA user_version=5;")?;
+    db.execute_batch("DROP TABLE scheduler_state; DROP TABLE garmin_credential_state; DROP TABLE events; DROP TABLE activity_details; DROP TABLE coach_calendar_writes; DROP TABLE coach_reschedules; DROP TABLE sync_run_steps; DROP TABLE sync_run_windows; DROP TABLE sync_runs; DROP INDEX workout_library_standalone; DROP TABLE coach_snapshots; ALTER TABLE workout_drafts DROP COLUMN explanation; DROP INDEX activities_sport_chronological; DROP TABLE benchmark_drafts; DROP TABLE strength_imports; DROP TABLE strength_sessions; DROP TABLE benchmark_catalog; ALTER TABLE workout_drafts DROP COLUMN mcp_request; ALTER TABLE workout_deliveries DROP COLUMN mcp_request; PRAGMA user_version=5;")?;
     f.init()?;
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        13
+        16
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM workout_drafts", [], |r| r

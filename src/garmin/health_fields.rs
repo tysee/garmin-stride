@@ -95,13 +95,20 @@ pub(super) const SPO2: &[Field] = &[
     ("lastSevenDaysAvgSpO2", "average_7d", "%"),
     ("avgSleepSpO2", "sleep_average", "%"),
 ];
-// The weight service reports body mass in grams; the decoder stores kilograms.
+// The weight service reports body, bone and muscle mass in grams; the decoder stores
+// kilograms. Composition fields appear only for scale measurements that supply them
+// (e.g. a bioimpedance scale); a manual entry has weight and BMI only.
 pub(super) const WEIGHT: &[Field] = &[
     ("weight", "weight", "g"),
     ("bmi", "bmi", "kg/m2"),
     ("bodyFat", "body_fat", "%"),
     ("bodyWater", "body_water", "%"),
+    ("boneMass", "bone_mass", "g"),
+    ("muscleMass", "muscle_mass", "g"),
+    ("visceralFat", "visceral_fat", "rating"),
+    ("physiqueRating", "physique_rating", "rating"),
     ("metabolicAge", "metabolic_age", "years"),
+    ("sourceType", "source_type", "text"),
 ];
 pub(super) const READINESS: &[Field] = &[
     ("score", "score", "score"),

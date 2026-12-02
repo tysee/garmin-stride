@@ -13,13 +13,19 @@ defaults and accepted values, and needs no `--config`.
 | `stride config check`, `stride config show` | Validate or print the non-secret config |
 | `stride config network [--proxy-url URL \| --clear-proxy] [--extra-ca-file PATH \| --clear-ca]` | Show or change only the Garmin proxy and extra CA file |
 | `stride status` | Local history and last sync |
-| `stride doctor` | Check HTTPS to every Garmin host through Stride's own client, without keys |
+| `stride doctor` | Check HTTPS to every Garmin host (and a configured webhook receiver) through Stride's own client, without keys |
 | `stride sync --start DATE [--end DATE]` | Import activities, strength sets, health and Coach for a period in one journaled run |
 | `stride sync --resume` | Continue the latest unfinished full sync, skipping windows it already imported |
 | `stride garmin sync --limit 20` | Import a page of recent activities |
 | `stride garmin sync --start DATE [--end DATE]` | Import every activity of a period, page by page |
 | `stride garmin login`, `stride garmin auth-status`, `stride garmin logout` | Manage the local Connect session |
 | `stride health sync --start DATE --end DATE` | Import health and readiness for a date range |
+| `stride activities details ID`, `stride garmin details ID` | Show one stored activity's heart rate, zones, calories, Training Effect and load, or re-read them from Garmin |
+| `stride garmin sample --kind KIND [--id ID] [--date DATE]` | Print only the key and type tree of one Garmin response, to check field names; no values, nothing stored |
+| `stride scheduler status`, `stride scheduler tick` | Show background-sync state, or run one background tick now |
+| `stride users allow-background-sync USER`, `deny-background-sync USER` | Grant or revoke background sync for a profile |
+| `stride events list [--after SEQ] [--state STATE]`, `events retry SEQ`, `events prune` | Read the event journal, queue a failed event again, or remove events older than 30 days |
+| `stride webhook test [--profile NAME]`, `stride webhook deliver` | Send a signed ping to the webhook receiver, or send due events once |
 | `stride serve --transport stdio`, `stride serve --transport http` | Serve the saved data over MCP |
 
 ## Navigate the terminal

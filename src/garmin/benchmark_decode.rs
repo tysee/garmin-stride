@@ -145,6 +145,21 @@ pub(super) fn sets(value: &Value, id: u64) -> Result<Vec<ObservedSet>> {
                 ensure!(count <= 10000, "recorded repetitions exceed bound");
                 Some(u32::try_from(count)?)
             };
+            let started_at = if row["startTime"].is_null() {
+                None
+            } else {
+                Some(set_time(&row["startTime"])?)
+            };
+            let duration_seconds = if row["duration"].is_null() {
+                None
+            } else {
+                let seconds = number(&row["duration"])?;
+                ensure!(
+                    (0.0..=86_400.0).contains(&seconds),
+                    "invalid recorded set duration"
+                );
+                Some(seconds)
+            };
             Ok(ObservedSet {
                 position,
                 active,
@@ -152,9 +167,26 @@ pub(super) fn sets(value: &Value, id: u64) -> Result<Vec<ObservedSet>> {
                 category,
                 weight_kg,
                 repetitions,
+                started_at,
+                duration_seconds,
             })
         })
         .collect()
+}
+/// Garmin set start times are UTC, with or without an offset suffix; output is RFC3339 UTC.
+fn set_time(value: &Value) -> Result<String> {
+    use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+    let text = value.as_str().context("invalid set start time")?;
+    let time = DateTime::parse_from_rfc3339(text)
+        .map(|d| d.with_timezone(&Utc))
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").map(|d| d.and_utc())
+        })
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").map(|d| d.and_utc())
+        })
+        .map_err(|_| anyhow::anyhow!("invalid set start time"))?;
+    Ok(time.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 fn key(value: &Value) -> Result<String> {
     let value = value.as_str().context("missing exercise key")?;

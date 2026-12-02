@@ -10,7 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const KEYS: [&str; 1] = ["GARMIN_PERSONAL_API_KEY"];
+/// The webhook signing secret sits beside the Garmin key, never in config.toml.
+const KEYS: [&str; 2] = ["GARMIN_PERSONAL_API_KEY", "STRIDE_WEBHOOK_SECRET"];
 /// File name of a profile's saved Personal API key, kept in the private database directory.
 const PROFILE_KEY_FILE: &str = "garmin.env";
 
@@ -79,6 +80,12 @@ impl Secrets {
             }
         }
         Ok(Self { values })
+    }
+    /// No credentials at all: every step that needs one reports it as missing.
+    pub fn none() -> Self {
+        Self {
+            values: HashMap::new(),
+        }
     }
     /// Hold an explicitly entered key in memory while checking access before persistence.
     pub fn personal_key(key: &str) -> Result<Self> {

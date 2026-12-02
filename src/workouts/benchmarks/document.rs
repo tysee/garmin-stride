@@ -74,6 +74,12 @@ pub struct SetDocument {
     pub category: Option<String>,
     pub weight_kg: Option<f64>,
     pub repetitions: Option<u32>,
+    /// UTC start of the set or rest; null when not recorded or imported before timing existed.
+    #[serde(default)]
+    pub started_at: Option<String>,
+    /// Seconds of work or rest; null when not recorded or imported before timing existed.
+    #[serde(default)]
+    pub duration_seconds: Option<f64>,
 }
 /// Recorded strength activity, with source and import timestamps.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -84,6 +90,9 @@ pub struct SessionDocument {
     pub started_at: String,
     pub synced_at: String,
     pub sets: Vec<SetDocument>,
+    /// False for sessions imported before set timing was read; re-import to fill it.
+    #[serde(default)]
+    pub timing_recorded: bool,
 }
 /// One activity's imported sets. `status` is `available` with a session, `no_data` when the
 /// covering import holds no session for this activity, and `not_synced` without any import.
@@ -92,6 +101,9 @@ pub struct ActivitySetsDocument {
     pub activity_id: u64,
     pub date: String,
     pub status: &'static str,
+    /// `available` when the stored session carries set timing, `not_synced` when it was
+    /// imported before timing existed (re-import with sync_activity_sets_v1); null without one.
+    pub timing: Option<&'static str>,
     pub import_synced_at: Option<String>,
     pub session: Option<SessionDocument>,
 }
@@ -253,8 +265,11 @@ impl From<StrengthSession> for SessionDocument {
                     category: s.category,
                     weight_kg: s.weight_kg,
                     repetitions: s.repetitions,
+                    started_at: s.started_at,
+                    duration_seconds: s.duration_seconds,
                 })
                 .collect(),
+            timing_recorded: d.timing_recorded,
         }
     }
 }
@@ -279,8 +294,11 @@ impl TryFrom<SessionDocument> for StrengthSession {
                     category: s.category,
                     weight_kg: s.weight_kg,
                     repetitions: s.repetitions,
+                    started_at: s.started_at,
+                    duration_seconds: s.duration_seconds,
                 })
                 .collect(),
+            timing_recorded: d.timing_recorded,
         })
     }
 }
@@ -294,6 +312,13 @@ impl From<ActivitySets> for ActivitySetsDocument {
                 (None, Some(_)) => "no_data",
                 (None, None) => "not_synced",
             },
+            timing: d.session.as_ref().map(|s| {
+                if s.timing_recorded {
+                    "available"
+                } else {
+                    "not_synced"
+                }
+            }),
             import_synced_at: d.import_synced_at,
             session: d.session.map(Into::into),
         }

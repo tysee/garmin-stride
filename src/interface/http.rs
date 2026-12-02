@@ -40,6 +40,7 @@ struct AuthState {
     health_limits: Limits,
     allowed_hosts: Vec<String>,
     blocking_gate: Arc<Semaphore>,
+    scheduler_enabled: bool,
 }
 
 pub(super) async fn serve(access: AccessService, settings: &Settings) -> Result<()> {
@@ -55,7 +56,10 @@ pub(super) async fn serve(access: AccessService, settings: &Settings) -> Result<
     let max_health_days = settings.health.max_days;
     let blocking_gate = Arc::new(Semaphore::new(settings.runtime.blocking_threads));
     let server_gate = blocking_gate.clone();
-    let network_gate = Arc::new(Semaphore::new(1));
+    let network_gate = super::network_gate::NetworkGate::new();
+    let background =
+        super::scheduler::Background::start(settings, access.clone(), network_gate.clone())?;
+    let sender = super::webhook::Sender::start(settings, access.clone())?;
     let service = StreamableHttpService::new(
         move || {
             Ok(HistoryMcp::authenticated(
@@ -78,6 +82,7 @@ pub(super) async fn serve(access: AccessService, settings: &Settings) -> Result<
         health_limits: settings.health.limits(),
         allowed_hosts: http.allowed_hosts.clone(),
         blocking_gate,
+        scheduler_enabled: settings.scheduler.enabled,
     };
     let router = Router::new()
         .nest_service("/api/v1/mcp", service)
@@ -111,14 +116,27 @@ pub(super) async fn serve(access: AccessService, settings: &Settings) -> Result<
         .with_graceful_shutdown(cancellation.clone().cancelled_owned())
         .into_future();
     tokio::pin!(server);
-    tokio::select! {
+    let result = tokio::select! {
         result = &mut server => result.context("serving HTTP"),
         signal = shutdown_signal() => {
             cancellation.cancel();
             server.await.context("stopping HTTP server")?;
             signal
         }
+    };
+    // The scheduler finishes its current Garmin window, records it and stops.
+    if let Some(background) = background {
+        tokio::task::spawn_blocking(move || background.stop())
+            .await
+            .context("stopping the background scheduler")?;
     }
+    // The webhook sender finishes the request in flight, records it and stops.
+    if let Some(sender) = sender {
+        tokio::task::spawn_blocking(move || sender.stop())
+            .await
+            .context("stopping the webhook sender")?;
+    }
+    result
 }
 
 async fn request_boundary(
@@ -200,6 +218,9 @@ async fn authorize(State(state): State<AuthState>, mut request: Request, next: N
             workouts: crate::workouts::WorkoutService::new(Arc::new(
                 crate::workouts::SqliteWorkouts::attach(settings.clone()),
             )),
+            events: crate::events::SqliteEvents::attach(settings.clone()),
+            scheduler: crate::scheduler::SqliteScheduler::attach(settings.clone()),
+            background_sync: state.scheduler_enabled && user.background_sync,
             benchmarks: crate::workouts::benchmarks::BenchmarkService::new(Arc::new(
                 crate::workouts::benchmarks::SqliteBenchmarks::attach(settings),
             )),

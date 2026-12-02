@@ -21,6 +21,10 @@ Garmin requests have timeouts and size limits. Reads retry a bounded number of
 times; logins, rate limits and writes with an unknown outcome stop and tell you.
 Saved data stays readable after a failed sync, with its last successful sync time.
 
+Configurations written before a section existed keep loading: every section of
+`[scheduler]`, `[scheduler.due]` and `[webhook]` is optional and off by default.
+A misspelled key in any section is refused rather than ignored.
+
 <details>
 <summary>Upgrading an older development install</summary>
 
@@ -90,3 +94,30 @@ login errors carry the same cause, host and route, never URLs, headers or keys.
 Health sync needs both credentials because it imports all eight datasets. The
 official [Training API](https://developer.garmin.com/gc-developer-program/enterprise/training-api/)
 is not implemented; a Personal API key cannot write workouts.
+
+## Background sync and webhook settings
+
+`[scheduler]` and `[webhook]` configure the HTTP server's background sync and its
+event webhook; both are off by default. [Background sync, events and
+webhooks](background-and-webhooks.md) explains what they do and how to turn them on.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `scheduler.enabled` | `false` | Run background ticks in `serve --transport http`; each profile also needs `stride users allow-background-sync USER` |
+| `scheduler.timezone` | `Asia/Riyadh` | IANA zone for every local time below; daylight saving is followed |
+| `scheduler.windows` | 05:30–10:30 every 15 min | Up to 8 morning windows polled often until the day's sleep is synced |
+| `scheduler.day_interval_minutes` | `60` | Interval outside windows and after waking |
+| `scheduler.night_from`, `night_to`, `night_interval_minutes` | 23:00, 05:00, `0` | Night spacing; `0` sleeps until the night ends |
+| `scheduler.min_interval_minutes`, `jitter_percent` | `5`, `10` | Floor and random spread of every interval |
+| `scheduler.coach_interval_minutes` | `120` | How often the current Coach week is re-read |
+| `scheduler.due.sun` … `sat` | Sun–Thu 21:00, Fri–Sat 13:00 | Daily check time for `workout_due_no_activity` |
+| `webhook.enabled`, `webhook.url` | off, none | Signed POST of each event; `https`, or `http` only to a literal loopback address |
+| `webhook.timeout_seconds` | `10` | Connect and total timeout per request (1–60) |
+| `webhook.max_attempts`, `backoff_base_seconds` | `8`, `30` | Retries double from the base up to one hour, ±20% |
+| `webhook.max_age_hours` | `24` | Older events are closed as expired instead of sent |
+| `webhook.proxy_url`, `extra_ca_file` | none | Receiver proxy and PEM roots, as for `[garmin]` |
+
+The webhook signing secret is not a configuration value. It is
+`STRIDE_WEBHOOK_SECRET` (at least 16 characters) in each profile's private
+`garmin.env` beside its database, next to the Personal API key, and is read only
+from there, never from the server's environment.

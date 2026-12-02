@@ -15,12 +15,21 @@ pub struct HttpMcp {
 }
 impl HttpMcp {
     pub fn start(fixture: &Fixture, timeout: u64) -> Result<Self> {
+        Self::start_with(fixture, timeout, || Ok(()))
+    }
+    /// Start after `prepare` runs: the user is registered and granted, the server not started.
+    pub fn start_with(
+        fixture: &Fixture,
+        timeout: u64,
+        prepare: impl FnOnce() -> Result<()>,
+    ) -> Result<Self> {
         let (token, _) = register_user(fixture, fixture, "owner")?;
         let result = fixture
             .command()
             .args(["users", "allow-garmin-writes", "owner"])
             .output()?;
         ensure!(result.status.success(), "grant failed");
+        prepare()?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let mut config = garmin_stride::config::Settings::load(&fixture.config)?;
@@ -70,7 +79,9 @@ impl HttpMcp {
             "{logs}"
         );
         ensure!(
-            !logs.contains(&self.token) && !logs.contains(crate::garmin::KEY),
+            !logs.contains(&self.token)
+                && !logs.contains(crate::garmin::KEY)
+                && !logs.contains(crate::webhook::SECRET),
             "credentials in logs"
         );
         ensure!(output.stdout.is_empty(), "HTTP process wrote to stdout");

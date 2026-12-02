@@ -43,7 +43,12 @@ impl ConnectApi {
             HeaderValue::from_str(user_agent).context("invalid Garmin API user agent")?,
         );
         Ok(Self {
-            http: GarminHttp::new(&settings.connect_base_url, headers, settings)?,
+            http: GarminHttp::new(
+                &settings.connect_base_url,
+                headers,
+                settings,
+                crate::events::CredentialKind::ConnectSession,
+            )?,
         })
     }
 

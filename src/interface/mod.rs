@@ -4,6 +4,7 @@
 pub mod cli;
 mod cli_reference;
 mod doctor;
+mod events;
 mod full_sync;
 mod garmin;
 mod health;
@@ -13,9 +14,12 @@ mod http;
 mod http_docs;
 mod mcp;
 mod mcp_workouts;
+mod network_gate;
 mod output;
 mod responses;
+mod scheduler;
 mod terminal;
+mod webhook;
 
 mod workout_overview;
 mod workout_view;

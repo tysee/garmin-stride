@@ -6,6 +6,7 @@
 
 use super::pacing::{self, RateWait};
 use crate::config::GarminSettings;
+use crate::events::CredentialKind;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{
     Method, StatusCode,
@@ -51,10 +52,31 @@ pub(super) struct GarminHttp {
     base: String,
     headers: HeaderMap,
     settings: GarminSettings,
+    /// The credential these headers carry, noted when Garmin refuses it.
+    credential: CredentialKind,
+}
+
+thread_local! {
+    /// The credential Garmin last refused on this thread (HTTP 401/403, or a failed session
+    /// renewal). Error text crosses several feature boundaries as strings; this keeps the
+    /// scheduler's pause decision typed. Each tick takes it before and after it runs.
+    static REFUSED: std::cell::Cell<Option<CredentialKind>> = const { std::cell::Cell::new(None) };
+}
+/// Take the credential Garmin refused on this thread since the last call, if any.
+pub fn refused_credential() -> Option<CredentialKind> {
+    REFUSED.with(std::cell::Cell::take)
+}
+pub(super) fn note_refused(kind: CredentialKind) {
+    REFUSED.with(|cell| cell.set(Some(kind)));
 }
 
 impl GarminHttp {
-    pub(super) fn new(base: &str, headers: HeaderMap, settings: &GarminSettings) -> Result<Self> {
+    pub(super) fn new(
+        base: &str,
+        headers: HeaderMap,
+        settings: &GarminSettings,
+        credential: CredentialKind,
+    ) -> Result<Self> {
         let client = client_builder(settings)?
             .user_agent(concat!(
                 env!("CARGO_PKG_NAME"),
@@ -68,6 +90,7 @@ impl GarminHttp {
             base: base.trim_end_matches('/').into(),
             headers,
             settings: settings.clone(),
+            credential,
         })
     }
 
@@ -134,6 +157,9 @@ impl GarminHttp {
                         continue;
                     }
                     if !status.is_success() {
+                        if matches!(status.as_u16(), 401 | 403) {
+                            note_refused(self.credential);
+                        }
                         return Err(Rejected {
                             status: status.as_u16(),
                         }

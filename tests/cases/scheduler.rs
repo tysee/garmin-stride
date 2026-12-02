@@ -1,0 +1,303 @@
+//! tests/cases/scheduler.rs covers background sync (issue #9) and the due-workout event
+//! (issue #11) through real processes: `stride scheduler tick` against the scripted Garmin
+//! stand-in, the credential pause, and `serve --transport http` with and without the double
+//! key (`[scheduler] enabled` plus the profile's `background_sync` grant).
+
+use crate::{
+    coach::{PLANS, WEEK, plans, schedule, workout},
+    common::{Fixture, mcp::HttpMcp},
+    garmin::{KEY, Server, TOKEN, TOKEN_PATH, configure, configure_connect},
+    health::day_script,
+};
+use anyhow::{Result, ensure};
+use garmin_stride::secrets::{Secrets, profile_key_path};
+use serde_json::{Value, json};
+use std::{
+    net::TcpListener,
+    time::{Duration, Instant},
+};
+
+type Exchange = (&'static str, &'static str, u16, String);
+
+fn token() -> Exchange {
+    ("POST", TOKEN_PATH, 200, TOKEN.to_owned())
+}
+fn activities(start: &str, end: &str, body: Value) -> Exchange {
+    (
+        "GET",
+        Box::leak(
+            format!("/activitylist-service/activities/search/activities?start=0&limit=100&startDate={start}&endDate={end}")
+                .into_boxed_str(),
+        ),
+        200,
+        body.to_string(),
+    )
+}
+fn coach_week() -> Vec<Exchange> {
+    vec![
+        ("GET", PLANS, 200, plans()),
+        ("GET", WEEK, 200, schedule(&workout())),
+        (
+            "GET",
+            "/workout-service/workout/777",
+            200,
+            workout().to_string(),
+        ),
+    ]
+}
+fn tick(fixture: &Fixture, at: &str) -> Result<Value> {
+    let output = fixture
+        .command()
+        .args(["scheduler", "tick", "--at", at])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+fn events(fixture: &Fixture) -> Result<Vec<Value>> {
+    let output = fixture
+        .command()
+        .args(["events", "list", "--limit", "100"])
+        .output()?;
+    ensure!(output.status.success());
+    let page: Value = serde_json::from_slice(&output.stdout)?;
+    Ok(page["events"].as_array().cloned().unwrap_or_default())
+}
+fn steps(tick: &Value) -> Vec<(String, String)> {
+    tick["run"]["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| {
+            (
+                s["step"].as_str().unwrap_or_default().to_owned(),
+                s["state"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+fn signed_in(fixture: &Fixture, base: &str) -> Result<()> {
+    configure(fixture, base)?;
+    configure_connect(fixture, base)?;
+    no_jitter(fixture)?;
+    Secrets::save_personal_key(&profile_key_path(&fixture.settings.database.path)?, KEY)
+}
+/// Exact next-tick times: the configured jitter is switched off.
+fn no_jitter(fixture: &Fixture) -> Result<()> {
+    let mut config = garmin_stride::config::Settings::load(&fixture.config)?;
+    config.scheduler.jitter_percent = 0;
+    std::fs::write(&fixture.config, toml::to_string(&config)?)?;
+    Ok(())
+}
+
+#[test]
+fn ticks_import_the_day_and_report_a_due_coach_session_once_at_its_check_time() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    // Tuesday 27 October 2026 in Riyadh (UTC+3): a Coach strength session is scheduled.
+    let mut script = vec![token(), activities("2026-10-26", "2026-10-27", json!([]))];
+    script.push(token());
+    script.extend(day_script("2026-10-27"));
+    script.extend(coach_week());
+    // 21:00, the Tuesday check time: activities and Coach are refreshed first.
+    script.extend([token(), activities("2026-10-26", "2026-10-27", json!([]))]);
+    script.push(token());
+    script.extend(day_script("2026-10-27"));
+    script.extend(coach_week());
+    // 21:30: checked already, Coach is fresh; only activities and health run.
+    script.extend([token(), activities("2026-10-26", "2026-10-27", json!([]))]);
+    script.push(token());
+    script.extend(day_script("2026-10-27"));
+    let garmin = Server::start(script)?;
+    signed_in(&fixture, &garmin.base)?;
+
+    let morning = tick(&fixture, "2026-10-27T03:30:00Z")?;
+    assert_eq!(
+        steps(&morning),
+        [
+            ("activities".into(), "complete".into()),
+            ("strength".into(), "skipped".into()),
+            ("health".into(), "complete".into()),
+            ("coach".into(), "complete".into()),
+        ],
+        "{morning}"
+    );
+    // Inside the 05:30-10:30 window and not yet awake: the next tick is 15 minutes later.
+    assert_eq!(morning["mode"], "window");
+    assert_eq!(morning["next_tick_at"], "2026-10-27T03:45:00.000Z");
+    assert_eq!(morning["due_events"], 0);
+
+    let evening = tick(&fixture, "2026-10-27T18:00:00Z")?;
+    assert_eq!(evening["due_events"], 1, "{evening}");
+    let again = tick(&fixture, "2026-10-27T18:30:00Z")?;
+    assert_eq!(again["due_events"], 0);
+    assert!(
+        !steps(&again).iter().any(|(step, _)| step == "coach"),
+        "{again}"
+    );
+    garmin.finish()?;
+
+    let due: Vec<_> = events(&fixture)?
+        .into_iter()
+        .filter(|e| e["type"] == "workout_due_no_activity")
+        .collect();
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        due[0]["data"],
+        json!({"schedule_id":99,"date":"2026-10-27","workout_id":777})
+    );
+    // Background runs are journaled apart and never become a manual run to resume.
+    let db = rusqlite::Connection::open(&fixture.settings.database.path)?;
+    let triggers: Vec<String> = db
+        .prepare("SELECT trigger FROM sync_runs ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(triggers, ["scheduler", "scheduler", "scheduler"]);
+    let resume = fixture.command().args(["sync", "--resume"]).output()?;
+    assert!(!resume.status.success());
+    let status = fixture.command().args(["scheduler", "status"]).output()?;
+    let status: Value = serde_json::from_slice(&status.stdout)?;
+    assert_eq!(status["last_tick_at"], "2026-10-27T18:30:00.000Z");
+    assert!(status["last_error"].is_null());
+    Ok(())
+}
+
+#[test]
+fn an_activity_of_the_same_sport_that_day_raises_no_due_event() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    // A strength activity at 19:10 Riyadh time, listed with its UTC start.
+    let done = json!([{"activityId":31,"activityName":"Push","activityType":{"typeKey":"strength_training"},
+        "startTimeGMT":"2026-10-27 16:10:00","duration":3000.0,"distance":null}]);
+    let mut script = vec![token(), activities("2026-10-26", "2026-10-27", json!([]))];
+    script.push(token());
+    script.extend(day_script("2026-10-27"));
+    script.extend(coach_week());
+    script.extend([token(), activities("2026-10-26", "2026-10-27", done)]);
+    script.push(token());
+    script.extend(day_script("2026-10-27"));
+    script.extend(coach_week());
+    let garmin = Server::start(script)?;
+    signed_in(&fixture, &garmin.base)?;
+    assert_eq!(tick(&fixture, "2026-10-27T03:30:00Z")?["due_events"], 0);
+    let evening = tick(&fixture, "2026-10-27T18:10:00Z")?;
+    assert_eq!(evening["due_events"], 0, "{evening}");
+    garmin.finish()?;
+    assert!(
+        events(&fixture)?
+            .iter()
+            .all(|e| e["type"] != "workout_due_no_activity")
+    );
+    // The check ran for the day and is not repeated.
+    let status = fixture.command().args(["scheduler", "status"]).output()?;
+    let status: Value = serde_json::from_slice(&status.stdout)?;
+    assert_eq!(status["last_tick_at"], "2026-10-27T18:10:00.000Z");
+    Ok(())
+}
+
+#[test]
+fn a_refused_key_pauses_its_reads_until_the_key_file_changes() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let garmin = Server::start(vec![
+        ("POST", TOKEN_PATH, 401, "{}".into()),
+        // After a new key is saved: one more try, which works.
+        token(),
+        activities("2026-10-26", "2026-10-27", json!([])),
+    ])?;
+    // No Connect login: only the Personal API key is in play.
+    configure(&fixture, &garmin.base)?;
+    no_jitter(&fixture)?;
+    let key = profile_key_path(&fixture.settings.database.path)?;
+    Secrets::save_personal_key(&key, KEY)?;
+    let refused = tick(&fixture, "2026-10-27T03:30:00Z")?;
+    assert_eq!(refused["credential_refused"], "personal_key", "{refused}");
+    // The same key file again: nothing reaches Garmin (the stand-in would see it next).
+    let paused = tick(&fixture, "2026-10-27T03:45:00Z")?;
+    assert!(
+        !steps(&paused).iter().any(|(step, _)| step == "activities"),
+        "{paused}"
+    );
+    // Saving the key again (here the same fixture key) changes the file; that is the signal.
+    std::fs::remove_file(&key)?;
+    Secrets::save_personal_key(&key, KEY)?;
+    let saved = std::fs::read_to_string(&key)?;
+    std::fs::write(&key, format!("# saved again\n{saved}"))?;
+    let resumed = tick(&fixture, "2026-10-27T04:00:00Z")?;
+    assert_eq!(steps(&resumed)[0], ("activities".into(), "complete".into()));
+    garmin.finish()?;
+    let expired: Vec<_> = events(&fixture)?
+        .into_iter()
+        .filter(|e| e["type"] == "garmin_session_expired")
+        .collect();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0]["data"], json!({"kind":"personal_key"}));
+    Ok(())
+}
+
+/// Accepts connections without answering; counts how many arrived.
+fn silent_garmin() -> Result<(TcpListener, String)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let base = format!("http://{}", listener.local_addr()?);
+    Ok((listener, base))
+}
+fn connections(listener: &TcpListener) -> usize {
+    std::iter::from_fn(|| listener.accept().ok()).count()
+}
+fn set_scheduler(fixture: &Fixture, enabled: bool) -> Result<()> {
+    let mut config = garmin_stride::config::Settings::load(&fixture.config)?;
+    config.scheduler.enabled = enabled;
+    std::fs::write(&fixture.config, toml::to_string(&config)?)?;
+    Ok(())
+}
+
+#[test]
+fn the_server_syncs_in_the_background_only_with_both_keys() -> Result<()> {
+    for (enabled, grant) in [(false, true), (true, false), (true, true)] {
+        let fixture = Fixture::new()?;
+        fixture.init()?;
+        let (listener, base) = silent_garmin()?;
+        configure(&fixture, &base)?;
+        configure_connect(&fixture, &base)?;
+        Secrets::save_personal_key(&profile_key_path(&fixture.settings.database.path)?, KEY)?;
+        let http = HttpMcp::start_with(&fixture, 10, || {
+            set_scheduler(&fixture, enabled)?;
+            if grant {
+                let output = fixture
+                    .command()
+                    .args(["users", "allow-background-sync", "owner"])
+                    .output()?;
+                ensure!(output.status.success());
+            }
+            Ok(())
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = 0;
+        while Instant::now() < deadline && seen == 0 {
+            std::thread::sleep(Duration::from_millis(100));
+            seen += connections(&listener);
+        }
+        let capabilities = http.content("get_capabilities_v1", json!({}))?;
+        let scheduler = &capabilities["scheduler"];
+        if enabled && grant {
+            // The first tick starts at once and reaches Garmin.
+            assert!(seen > 0, "no background request");
+            assert_eq!(scheduler["enabled"], true, "{capabilities}");
+        } else {
+            assert_eq!(seen, 0, "background request without both keys");
+            assert_eq!(scheduler["enabled"], false);
+            assert_eq!(scheduler["mode"], "off");
+            assert!(scheduler["next_tick_at"].is_null());
+        }
+        let text = scheduler.to_string();
+        assert!(!text.contains(KEY) && !text.contains("garmin.env") && !text.contains('/'));
+        // The silent stand-in never answers: stopping must not wait for the tick to finish.
+        drop(listener);
+        http.stop()?;
+    }
+    Ok(())
+}

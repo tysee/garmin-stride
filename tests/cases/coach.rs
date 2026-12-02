@@ -676,6 +676,15 @@ fn agent_moves_one_coach_session_and_the_journal_outlives_the_stale_snapshot() -
     );
     let shown: Value = serde_json::from_slice(&shown.stdout)?;
     assert_eq!(shown["reschedules"][0]["state"], "moved");
+    // The first import is a baseline; the applied move is one Stride-origin event (issue #8).
+    let events = http.content("get_events_v1", json!({}))?;
+    let changes = events["events"].as_array().context("events")?;
+    assert_eq!(changes.len(), 1, "{events}");
+    assert_eq!(changes[0]["type"], "coach_schedule_changed");
+    assert_eq!(
+        changes[0]["data"],
+        json!({"window_start":"2026-10-27","window_end":"2026-11-02","origin":"stride"})
+    );
     g.finish()?;
     http.stop()
 }

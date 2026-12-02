@@ -57,6 +57,30 @@ are never part of a sync. In the terminal, **Sync everything**, **Sync activitie
 and **Health → Import health** offer date shortcuts and explicit confirmation;
 viewing saved data never starts a sync.
 
+## Activity details
+
+Activity imports also store what Garmin reports with each activity: average and
+maximum heart rate, time in heart-rate zones 1 to 5, calories, aerobic and anaerobic
+Training Effect with its label, training load, and the Garmin workout the activity
+was recorded from. A value Garmin did not report stays empty, never zero.
+
+```sh
+stride activities details 900000000001          # stored details, no Garmin request
+stride garmin details 900000000001              # re-read them from Garmin (Connect session)
+```
+
+An assistant reads them with `get_activity_details_v1`. `details.status` is
+`available`, `no_data` or `not_synced`. With the Garmin grant,
+`sync_activity_details_v1` re-reads one stored activity's details, for example when the
+zones are missing. When the activity came from a library workout, the reply names the
+workout in full from the local library, even if the watch cut the name.
+
+To check which fields your account's Garmin responses carry before relying on them,
+`stride garmin sample --kind activity --id ID` (or `activity-list`, `hr-zones`,
+`exercise-sets`, `weight --date DATE`) prints only the key and type tree of one
+response. It prints no values and stores nothing, so the output is safe to share in
+an issue.
+
 ## Understand freshness and missing data
 
 - `not_synced`: no local import covers the requested day or evidence window.
@@ -82,7 +106,9 @@ Open **Activities**, choose a stored strength activity, and inspect its sets or
 import them from Garmin. `benchmark sync-activity --id ID` (menu: **Import sets from
 Garmin**) reads only that activity's sets with the Connect session: no Personal API
 token, activity search or benchmark catalogue. It does not mark the date as covered
-for other activities.
+for other activities. Each set and rest carries its UTC start time and duration when
+Garmin recorded them. Sessions imported before Stride read set timing report
+`timing: not_synced`; import that activity's sets again to fill it.
 An assistant uses `get_activity_sets_v1` with that activity's Garmin ID, and with the
 Garmin grant can import them with `sync_activity_sets_v1`. Sets are
 available only after a strength import covered its UTC date or imported that activity. Category-only records
@@ -104,15 +130,17 @@ If newer data is needed, explicitly request an import. Agent imports require the
 | Data | Fields | Source |
 | --- | --- | --- |
 | Activities | ID, name, sport, start time, duration, distance | Personal API |
+| Activity details | Heart rate, zone times, calories, Training Effect, training load, linked workout | Personal API or Connect session |
 | Daily summary | Steps, floors, calories, intensity minutes, stress, hydration, respiration | Personal API |
 | Heart rate | Resting, minimum, maximum, samples | Personal API |
 | Sleep | Duration, stages, awakenings, score, quality | Personal API |
 | HRV | Overnight summary, baseline, status, samples | Personal API |
 | Body Battery | Summary, charge and drain, interval minimum/maximum samples | Personal API |
 | SpO₂ | Summary and samples | Personal API |
-| Weight | Weight and body composition | Personal API |
+| Weight | Weight and BMI; body fat, body water, bone and muscle mass, visceral fat, physique rating, metabolic age and source when the scale measures them | Personal API |
 | Training readiness | Every snapshot with timestamp, context and factors | Connect session |
 
-What you get depends on your device and account. Missing data is reported as
-missing, never as zero. Body Battery is Garmin's energy estimate, not the watch
+What you get depends on your device and account. A manual weigh-in has weight and
+BMI only; composition comes from a scale that measures it, and each weigh-in keeps
+only the fields it reported. Missing data is reported as missing, never as zero. Body Battery is Garmin's energy estimate, not the watch
 battery.

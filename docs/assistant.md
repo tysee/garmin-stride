@@ -24,12 +24,13 @@ claude mcp add --transport stdio garmin-stride -- \
 
 Rebuild with `mise exec -- cargo build --release --locked --bin stride` after source changes
 and reconnect the server in your client. Use the same config for sync and MCP so new imports are visible.
-The current catalogue has 41 tools, including `get_coach_v1`, `sync_coach_v1`,
+The current catalogue has 44 tools, including `get_activity_details_v1`,
+`sync_activity_details_v1`, `get_events_v1`, `get_coach_v1`, `sync_coach_v1`,
 `reschedule_coach_session_v1`, `schedule_workout_v1` and `unschedule_workout_v1`.
-If an existing Codex connection still shows 34, reconnect `garmin-stride` in the
-client's MCP settings to reload its tool definitions. Verify both Coach tools are
-available; `get_capabilities_v1` alone checks the running server, not the client's
-cached catalogue.
+If an existing connection shows fewer, reconnect `garmin-stride` in the client's MCP
+settings to reload its tool definitions. `get_capabilities_v1` reports
+`toolset_version` `2026-12-02-events-background.1`; it checks the running server, not
+the client's cached catalogue.
 Client docs: [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli),
 [Claude Code MCP](https://code.claude.com/docs/en/mcp).
 
@@ -37,6 +38,9 @@ Client docs: [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli),
 
 Agent workflows also expose `get_capabilities_v1`, `search_activities_v1` (optional
 inclusive UTC dates, sport and name substring, limit and offset; returns the matching total), and `get_activity_v1` (stored Garmin ID).
+`get_activity_details_v1` reads one stored activity's heart rate, zone times, calories,
+Training Effect, load and linked workout (see [activity details](history-and-health.md#activity-details)).
+`get_events_v1` reads the local event journal (see [events](#background-sync-and-events)).
 The original `list_activities` contract stays available for existing clients.
 `list_workouts_v1` accepts `standalone: true` to exclude Coach plan workouts.
 `get_workout_deliveries_v1` reads the local request journal (one device, or every device
@@ -54,7 +58,9 @@ With the existing Garmin-writes grant, explicit agent requests can call
 `sync_health_v1` (one Garmin calendar day), `sync_strength_v1` (up to 31 UTC days),
 `sync_activity_sets_v1` (one stored strength activity's sets by Garmin ID, Connect
 session only, no activity search),
-`sync_workouts_v1` (one library page), and `refresh_workout_v1` (one remote ID).
+`sync_activity_details_v1` (one stored activity's details by Garmin ID, Connect
+session only), `sync_workouts_v1` (one library page), and `refresh_workout_v1` (one
+remote ID).
 Use returned offsets to continue imports. Completed pages/days remain available
 after a later failure. Personal API credentials must be in private `garmin.env`
 beside that profile's database; HTTP never uses the server environment's key.
@@ -192,3 +198,28 @@ truth: `draft` means nothing was applied, `saving` means in flight or unresolved
 calling again and never save twice. Watch receipt is never confirmed, exactly as in
 the menu. The example configs raise `http.request_timeout_seconds` to 60 and
 `http.connection_lifetime_seconds` to 90 for this.
+
+## Background sync and events
+
+An administrator can let the HTTP server keep a profile fresh by itself. Background
+sync runs only when **both** of these are set: `[scheduler] enabled = true` in the
+server config and the profile's grant from `stride users allow-background-sync USER`.
+Over stdio it never runs. `get_capabilities_v1` shows the state under `scheduler`:
+`enabled`, `mode` (`window`, `day`, `night`, `night_off`, `backoff`,
+`paused_credentials`, or `off` and `waiting`), `last_tick_at`, `next_tick_at` and a
+short `last_error` code. These fields contain no paths or keys.
+
+Background sync does not replace the explicit `sync_*` tools. It keeps recent days
+current, but when the user asks for an import, or a read shows `not_synced`, use the
+explicit tool as before. Data the background imported is read with the same local
+tools. Background ticks never write to Garmin.
+
+`get_events_v1` lists what changed, in `seq` order: `activity_created`,
+`sleep_synced`, `weight_recorded`, `coach_schedule_changed`,
+`workout_due_no_activity` and `garmin_session_expired`. Pass `next_after_seq` back as
+`after_seq` to continue. An event holds only its type, dates and Garmin IDs, never
+names or measured values. Read the matching tool, such as `get_activity_v1` or
+`get_daily_health`, for the facts. The same events can be sent to a webhook receiver,
+signed and without personal values; `delivery` in each event shows that webhook's
+state, not whether an assistant has seen it. See
+[Background sync, events and webhooks](background-and-webhooks.md).

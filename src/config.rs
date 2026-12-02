@@ -13,6 +13,10 @@ mod auth;
 pub use auth::GarminAuthSettings;
 mod health;
 pub use health::HealthSettings;
+mod scheduler;
+pub use scheduler::{DueSettings, LocalTime, SchedulerSettings, WindowSettings};
+mod webhook;
+pub use webhook::WebhookSettings;
 mod network;
 pub use network::{GarminNetwork, garmin_network, update_garmin_network};
 
@@ -32,6 +36,12 @@ pub struct Settings {
     pub garmin: GarminSettings,
     pub garmin_auth: GarminAuthSettings,
     pub access: AccessSettings,
+    /// Optional background synchronization inside `serve --transport http`.
+    #[serde(default)]
+    pub scheduler: SchedulerSettings,
+    /// Optional outgoing delivery of journal events; the secret stays in garmin.env.
+    #[serde(default)]
+    pub webhook: WebhookSettings,
 }
 
 /// Non-secret registry location and default key lifetime for local administrators.
@@ -213,6 +223,8 @@ impl Settings {
         settings.health.validate()?;
         settings.garmin.validate()?;
         settings.garmin_auth.validate()?;
+        settings.scheduler.validate()?;
+        settings.webhook.validate()?;
         ensure!(
             !settings.access.registry_path.as_os_str().is_empty(),
             "access.registry_path is required"
@@ -240,6 +252,14 @@ impl Settings {
                 .parent()
                 .context("configuration has no parent directory")?;
             settings.garmin.extra_ca_file = Some(parent.join(path));
+        }
+        if let Some(path) = &settings.webhook.extra_ca_file
+            && path.is_relative()
+        {
+            let parent = absolute
+                .parent()
+                .context("configuration has no parent directory")?;
+            settings.webhook.extra_ca_file = Some(parent.join(path));
         }
         if settings.garmin_auth.session_path.is_relative() {
             let parent = absolute

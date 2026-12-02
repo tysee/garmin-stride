@@ -35,6 +35,10 @@ pub struct ObservedSet {
     pub category: Option<String>,
     pub weight_kg: Option<f64>,
     pub repetitions: Option<u32>,
+    /// UTC start of this set or rest, when Garmin recorded it.
+    pub started_at: Option<String>,
+    /// Length of this set or rest in seconds, when Garmin recorded it.
+    pub duration_seconds: Option<f64>,
 }
 /// A bounded strength activity snapshot, with date taken from its UTC activity timestamp.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +48,8 @@ pub struct StrengthSession {
     pub started_at: String,
     pub synced_at: String,
     pub sets: Vec<ObservedSet>,
+    /// Whether the import read set timing; sessions imported before timing existed lack it.
+    pub timing_recorded: bool,
 }
 /// The stored sets of one strength activity. `import_synced_at` names the latest import
 /// covering the activity's UTC date, so an absent session is explained, never a zero.

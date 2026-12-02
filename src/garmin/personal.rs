@@ -31,7 +31,12 @@ impl PersonalApi {
         let mut auth = HeaderValue::from_str(&format!("ApiKey {key}"))?;
         auth.set_sensitive(true);
         headers.insert(AUTHORIZATION, auth);
-        let http = GarminHttp::new(&settings.personal_base_url, headers, settings)?;
+        let http = GarminHttp::new(
+            &settings.personal_base_url,
+            headers,
+            settings,
+            crate::events::CredentialKind::PersonalKey,
+        )?;
         let token = http.request(
             Method::POST,
             "/personalapitoken-service/personal-api/personal-api-key/token",
@@ -48,7 +53,12 @@ impl PersonalApi {
         headers.insert(AUTHORIZATION, auth);
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         Ok(Self {
-            http: GarminHttp::new(&settings.personal_base_url, headers, settings)?,
+            http: GarminHttp::new(
+                &settings.personal_base_url,
+                headers,
+                settings,
+                crate::events::CredentialKind::PersonalKey,
+            )?,
         })
     }
 
@@ -131,6 +141,8 @@ pub(super) struct RemoteActivity {
     started_at: String,
     duration: f64,
     distance: Option<f64>,
+    #[serde(flatten)]
+    details: super::activity_details::ListDetails,
 }
 
 #[derive(Deserialize)]
@@ -172,6 +184,7 @@ impl TryFrom<RemoteActivity> for Activity {
             started_at: timestamp.to_rfc3339_opts(SecondsFormat::Millis, true),
             duration_seconds: value.duration,
             distance_meters: value.distance,
+            details: Some(value.details.validate()?),
         })
     }
 }

@@ -91,6 +91,10 @@ impl<'a> AuthHttp<'a> {
                 ),
             }
         }
+        if response.status().is_client_error() {
+            // A refused login or renewal: the saved session no longer works.
+            super::http::note_refused(crate::events::CredentialKind::ConnectSession);
+        }
         ensure!(
             response.status().is_success(),
             "Garmin authentication returned HTTP {} during {stage}; login/refresh stopped",

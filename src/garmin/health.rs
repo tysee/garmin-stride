@@ -4,7 +4,9 @@
 use super::{ConnectApi, PersonalApi, health_decode};
 use crate::{
     config::{GarminAuthSettings, GarminSettings, HealthSettings, Settings},
-    health::{Dataset, Date, DayImport, HealthError, HealthSource, Limits, Metric},
+    health::{
+        Dataset, Date, DayImport, HealthError, HealthSource, Limits, Metric, Section, WeightSource,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::Method;
@@ -115,5 +117,37 @@ impl HealthSource for GarminHealth {
     fn day(&self, date: Date) -> Result<DayImport, HealthError> {
         self.fetch(date)
             .map_err(|e| HealthError::Upstream(format!("{e:#}")))
+    }
+}
+/// Weigh-ins on their own, through the Personal API only.
+pub struct GarminWeight {
+    personal: PersonalApi,
+    limits: Limits,
+}
+impl GarminWeight {
+    pub fn connect(garmin: &GarminSettings, key: &str, limits: Limits) -> Result<Self> {
+        Ok(Self {
+            personal: PersonalApi::connect(garmin, key)?,
+            limits,
+        })
+    }
+}
+impl WeightSource for GarminWeight {
+    fn weight(&self, date: Date) -> Result<Section, HealthError> {
+        let d = date.to_string();
+        let read = || -> Result<Section> {
+            let data = self.personal.http.request(
+                Method::GET,
+                &format!("/weight-service/weight/range/{d}/{d}"),
+                &[("includeAll", "true".into())],
+                None,
+            )?;
+            let payload: Value = serde_json::from_slice(&data)
+                .map_err(|_| anyhow::anyhow!("invalid health JSON"))?;
+            let (section, _) = health_decode::decode(date, Metric::Weight, payload, self.limits)
+                .with_context(|| format!("validating weight for {date}"))?;
+            Ok(section)
+        };
+        read().map_err(|e| HealthError::Upstream(format!("{e:#}")))
     }
 }

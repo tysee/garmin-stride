@@ -1,6 +1,6 @@
 [package]
 name = "garmin-stride"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -26,6 +26,8 @@ dotenvy = "=0.15.7"
 # Already locked under reqwest: its environment proxy matcher reports the exact per-URL route.
 hyper-util = { version = "=0.1.21", default-features = false, features = ["client-proxy"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "now"] }
+# IANA zones for the scheduler's local windows (issue #9); the compiled tzdb, no system lookup.
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
 clap = { version = "=4.6.7", features = ["derive", "env"] }
 rmcp = { version = "=3.7.0", default-features = false, features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "json", "query", "form", "cookies", "rustls"] }
@@ -33,7 +35,7 @@ rusqlite = { version = "=0.41.0", features = ["bundled"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 thiserror = "=2.0.21"
-tokio = { version = "=1.54.1", features = ["rt", "signal", "net", "macros"] }
+tokio = { version = "=1.54.1", features = ["rt", "signal", "net", "macros", "time"] }
 tokio-util = "=0.7.20"
 toml = "=1.1.8"
 tower = { version = "=0.5.3", features = ["limit"] }

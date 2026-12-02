@@ -4,7 +4,8 @@
 
 use super::{
     domain::{
-        Outcome, Period, RunRecord, RunState, Step, StepReport, StepState, Window, WindowRecord,
+        Outcome, Period, RunRecord, RunState, Step, StepReport, StepState, Trigger, Window,
+        WindowRecord,
     },
     service::SyncJournal,
 };
@@ -13,7 +14,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::time::Duration;
 
-/// Journaled runs kept for resume and status; older ones are deleted with their rows.
+/// Journaled runs kept per trigger for resume and status; older ones are deleted with their rows.
 const KEPT_RUNS: i64 = 20;
 
 pub struct SqliteSyncJournal {
@@ -71,17 +72,18 @@ fn run(row: &Row<'_>) -> rusqlite::Result<(i64, String, String, String, Option<S
 }
 
 impl SyncJournal for SqliteSyncJournal {
-    fn begin(&self, period: Period, at: &str) -> Result<i64> {
+    fn begin(&self, period: Period, trigger: Trigger, at: &str) -> Result<i64> {
         let mut connection = self.connection(true)?;
         let transaction = connection.transaction()?;
         transaction.execute(
-            "INSERT INTO sync_runs (start_date, end_date, started_at, state) VALUES (?1, ?2, ?3, 'running')",
-            params![period.start.to_string(), period.end.to_string(), at],
+            "INSERT INTO sync_runs (start_date, end_date, started_at, state, trigger) VALUES (?1, ?2, ?3, 'running', ?4)",
+            params![period.start.to_string(), period.end.to_string(), at, trigger.key()],
         )?;
         let id = transaction.last_insert_rowid();
         transaction.execute(
-            "DELETE FROM sync_runs WHERE id NOT IN (SELECT id FROM sync_runs ORDER BY id DESC LIMIT ?1)",
-            [KEPT_RUNS],
+            "DELETE FROM sync_runs WHERE trigger = ?2 AND id NOT IN
+             (SELECT id FROM sync_runs WHERE trigger = ?2 ORDER BY id DESC LIMIT ?1)",
+            params![KEPT_RUNS, trigger.key()],
         )?;
         transaction.commit().context("recording a new sync run")?;
         Ok(id)
@@ -91,7 +93,7 @@ impl SyncJournal for SqliteSyncJournal {
         let row = self
             .connection(false)?
             .query_row(
-                "SELECT id, start_date, end_date, started_at, finished_at, state FROM sync_runs ORDER BY id DESC LIMIT 1",
+                "SELECT id, start_date, end_date, started_at, finished_at, state FROM sync_runs WHERE trigger = 'manual' ORDER BY id DESC LIMIT 1",
                 [],
                 run,
             )

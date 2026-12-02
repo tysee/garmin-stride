@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use super::domain::{
-    Activity, ActivityPeriod, ActivityQuery, ActivitySearchPage, HistoryError, HistorySummary,
-    PeriodProgress, PeriodSync, SyncSummary,
+    Activity, ActivityDetails, ActivityDetailsView, ActivityPeriod, ActivityQuery,
+    ActivitySearchPage, HistoryError, HistorySummary, PeriodProgress, PeriodSync, SyncSummary,
 };
 use std::ops::ControlFlow;
 
@@ -17,6 +17,8 @@ pub trait HistoryRepository: Send + Sync {
     fn list(&self, limit: usize, offset: usize) -> Result<Vec<Activity>, HistoryError>;
     /// Fetch one stored activity by its Garmin ID; `None` when it was never imported.
     fn find(&self, garmin_id: &str) -> Result<Option<Activity>, HistoryError>;
+    /// Fetch one stored activity with its stored details and linked library workout name.
+    fn details(&self, garmin_id: &str) -> Result<Option<ActivityDetailsView>, HistoryError>;
     /// Fetch one bounded UTC date/sport page using the chronological indexes.
     fn search(&self, query: &ActivityQuery) -> Result<ActivitySearchPage, HistoryError>;
     /// Start a transaction whose commit is controlled by the sync use case.
@@ -65,11 +67,43 @@ impl HistoryService {
 
     /// Read one stored activity summary; absence means it was never imported locally.
     pub fn find(&self, garmin_id: &str) -> Result<Option<Activity>, HistoryError> {
-        if garmin_id.is_empty() || garmin_id.len() > 100 || garmin_id.chars().any(char::is_control)
-        {
-            return Err(HistoryError::InvalidQuery("invalid activity ID"));
-        }
+        valid_id(garmin_id)?;
         self.repository.find(garmin_id)
+    }
+
+    /// Read one stored activity with its details; `None` when the activity is not stored.
+    pub fn details(&self, garmin_id: &str) -> Result<Option<ActivityDetailsView>, HistoryError> {
+        valid_id(garmin_id)?;
+        self.repository.details(garmin_id)
+    }
+
+    /// Read one stored activity's details from Garmin by ID and store them, filling values
+    /// this read lacks from earlier imports. The summary row itself is not changed.
+    pub fn sync_details(
+        &self,
+        source: &impl ActivityDetailsSource,
+        garmin_id: &str,
+        now: impl FnOnce() -> String,
+    ) -> Result<ActivityDetailsView, HistoryError> {
+        valid_id(garmin_id)?;
+        let id: u64 =
+            garmin_id
+                .parse()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or(HistoryError::InvalidQuery(
+                    "activity ID must be a Garmin number",
+                ))?;
+        if self.repository.find(garmin_id)?.is_none() {
+            return Err(HistoryError::NotStored);
+        }
+        let details = source.details(id)?;
+        let mut transaction = self.repository.begin_sync()?;
+        transaction.put_details(garmin_id, &details, &now())?;
+        transaction.commit()?;
+        self.repository
+            .details(garmin_id)?
+            .ok_or(HistoryError::NotStored)
     }
 
     /// Search stored activities by inclusive UTC dates, with bounded pagination.
@@ -124,7 +158,7 @@ impl HistoryService {
             received_count: activities.len() as u32,
         };
         let mut tx = self.repository.begin_sync()?;
-        tx.upsert(&activities)?;
+        tx.upsert(&activities, &summary.completed_at)?;
         tx.record_sync(&summary)?;
         tx.commit()?;
         Ok(summary)
@@ -140,6 +174,18 @@ pub trait ActivityPageSource {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Activity>, HistoryError>;
+}
+
+/// Garmin's per-activity details read by ID; the adapter validates every value.
+pub trait ActivityDetailsSource {
+    fn details(&self, garmin_id: u64) -> Result<ActivityDetails, HistoryError>;
+}
+
+fn valid_id(garmin_id: &str) -> Result<(), HistoryError> {
+    if garmin_id.is_empty() || garmin_id.len() > 100 || garmin_id.chars().any(char::is_control) {
+        return Err(HistoryError::InvalidQuery("invalid activity ID"));
+    }
+    Ok(())
 }
 
 /// External activity source. The adapter validates remote records before returning.
@@ -161,8 +207,16 @@ pub trait ActivityPeriodSource {
 
 /// Write transaction owned by a single synchronization use case.
 pub trait HistoryWrite {
-    /// Upsert the page without committing partial results.
-    fn upsert(&mut self, activities: &[Activity]) -> Result<(), HistoryError>;
+    /// Upsert the page without committing partial results. Details carried by an activity are
+    /// stored beside it, filling values Garmin did not report from earlier imports.
+    fn upsert(&mut self, activities: &[Activity], synced_at: &str) -> Result<(), HistoryError>;
+    /// Store one stored activity's details read by ID, merged over earlier values.
+    fn put_details(
+        &mut self,
+        garmin_id: &str,
+        details: &ActivityDetails,
+        synced_at: &str,
+    ) -> Result<(), HistoryError>;
     /// Persist the import scope in the same transaction.
     fn record_sync(&mut self, summary: &SyncSummary) -> Result<(), HistoryError>;
     /// Atomically publish the batch; dropping without commit rolls it back.
@@ -200,7 +254,7 @@ impl HistoryService {
             })?,
         };
         let mut transaction = self.repository.begin_sync()?;
-        transaction.upsert(&activities)?;
+        transaction.upsert(&activities, &summary.completed_at)?;
         transaction.record_sync(&summary)?;
         transaction.commit()?;
         Ok(summary)
@@ -214,7 +268,7 @@ impl HistoryService {
         source: &impl ActivityPeriodSource,
         period: ActivityPeriod,
         mut on_page: impl FnMut(PeriodProgress) -> ControlFlow<()>,
-        completed_at: impl FnOnce() -> String,
+        completed_at: impl Fn() -> String,
     ) -> Result<PeriodSync, HistoryError> {
         let size = self.max_page_size;
         let invalid = || HistoryError::InvalidLimit { max: size };
@@ -239,7 +293,7 @@ impl HistoryService {
             let full = page.len() == size;
             if !page.is_empty() {
                 let mut transaction = self.repository.begin_sync()?;
-                transaction.upsert(&page)?;
+                transaction.upsert(&page, &completed_at())?;
                 transaction.commit()?;
                 progress.pages += 1;
                 progress.saved += page.len() as u64;

@@ -1,6 +1,7 @@
 //! src/interface/doctor.rs renders `stride doctor`: the Garmin network path checked without keys.
 //! It prints the trust settings in effect and one line per endpoint with its route, and fails the
-//! process when any endpoint gets no HTTP response. It exposes `run`.
+//! process when any endpoint gets no HTTP response. A configured webhook receiver gets the same
+//! check without its secret. It exposes `run`.
 
 use super::output::Output;
 use crate::{
@@ -18,10 +19,30 @@ pub(super) fn run(settings: &Settings, output: Output<'_>) -> Result<()> {
         .iter()
         .filter(|probe| matches!(probe.outcome, ProbeOutcome::Failed { .. }))
         .count();
-    output.message(&to_json(&report), &human(&report)?)?;
+    let webhook = super::webhook::probe(settings);
+    let mut value = to_json(&report);
+    value["webhook"] = match &webhook {
+        None => Value::Null,
+        Some((host, Ok(status))) => json!({"host": host, "reachable": true, "http_status": status}),
+        Some((host, Err(reason))) => json!({"host": host, "reachable": false, "reason": reason}),
+    };
+    let mut text = human(&report)?;
+    match &webhook {
+        None => {}
+        Some((host, Ok(status))) => write!(
+            text,
+            "\nok    webhook {host}: HTTP {status} (path works; no secret sent)"
+        )?,
+        Some((host, Err(reason))) => write!(text, "\nFAIL  webhook {host}: {reason}")?,
+    }
+    output.message(&value, &text)?;
     ensure!(
         failed == 0,
         "Garmin network check failed for {failed} endpoint(s); no key was sent"
+    );
+    ensure!(
+        !matches!(webhook, Some((_, Err(_)))),
+        "webhook receiver check failed; no secret was sent"
     );
     Ok(())
 }
