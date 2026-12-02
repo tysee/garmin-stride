@@ -6,6 +6,7 @@
 use crate::common::{Fixture, mcp::HttpMcp};
 use anyhow::{Context, Result, ensure};
 use garmin_stride::{
+    config::SignatureStyle,
     events::{EventState, NewEvent, SqliteEvents},
     secrets::profile_key_path,
 };
@@ -137,10 +138,22 @@ impl Drop for Receiver {
 
 /// Point the webhook at the receiver and save the profile's secret to its private garmin.env.
 fn configure(fixture: &Fixture, url: &str, enabled: bool) -> Result<()> {
+    configure_style(fixture, url, enabled, SignatureStyle::Stride, SECRET)
+}
+
+/// `configure` with another signature style and secret.
+fn configure_style(
+    fixture: &Fixture,
+    url: &str,
+    enabled: bool,
+    style: SignatureStyle,
+    secret: &str,
+) -> Result<()> {
     let mut config = garmin_stride::config::Settings::load(&fixture.config)?;
     config.webhook.enabled = enabled;
     config.webhook.url = Some(url.into());
     config.webhook.timeout_seconds = 5;
+    config.webhook.signature_style = style;
     std::fs::write(&fixture.config, toml::to_string(&config)?)?;
     let path = profile_key_path(&fixture.settings.database.path)?;
     #[cfg(unix)]
@@ -151,10 +164,10 @@ fn configure(fixture: &Fixture, url: &str, enabled: bool) -> Result<()> {
             .create_new(true)
             .mode(0o600)
             .open(path)?;
-        writeln!(file, "STRIDE_WEBHOOK_SECRET=\"{SECRET}\"")?;
+        writeln!(file, "STRIDE_WEBHOOK_SECRET=\"{secret}\"")?;
     }
     #[cfg(not(unix))]
-    std::fs::write(path, format!("STRIDE_WEBHOOK_SECRET=\"{SECRET}\"\n"))?;
+    std::fs::write(path, format!("STRIDE_WEBHOOK_SECRET=\"{secret}\"\n"))?;
     Ok(())
 }
 
@@ -352,6 +365,122 @@ fn the_http_server_sends_journal_events_by_itself_when_enabled() -> Result<()> {
     Ok(())
 }
 
+/// The raw key of a fixture Standard Webhooks secret; `whsec()` gives its usual form. It is
+/// encoded at run time so that no key-shaped literal sits in the source for secret scanners.
+const WHSEC_KEY: &[u8] = b"fixture-key-never-real-24";
+
+fn whsec() -> String {
+    use base64::Engine;
+    format!(
+        "whsec_{}",
+        base64::engine::general_purpose::STANDARD.encode(WHSEC_KEY)
+    )
+}
+
+#[test]
+fn the_standard_webhooks_style_signs_id_timestamp_and_body_and_keeps_the_id_on_retry() -> Result<()>
+{
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let journal = SqliteEvents::attach(fixture.settings.database.clone());
+    assert!(journal.record_one(&NewEvent::sleep_synced(
+        "2026-12-02",
+        "2026-12-02T05:00:00.000Z"
+    ))?);
+    let receiver = Receiver::start(vec![(503, None), (204, None)])?;
+    configure_style(
+        &fixture,
+        &receiver.url,
+        false,
+        SignatureStyle::StandardWebhooks,
+        &whsec(),
+    )?;
+    for at in ["2026-12-02T17:00:00Z", "2026-12-02T18:00:00Z"] {
+        let (ok, _, stderr) = stride(
+            &fixture,
+            &["webhook", "deliver", "--profile", "owner", "--at", at],
+        )?;
+        ensure!(ok, "{stderr}");
+    }
+    let seen = receiver.seen()?;
+    receiver.finish()?;
+    assert_eq!(seen.len(), 2);
+    // What a Standard Webhooks receiver does with the decoded key.
+    use base64::Engine;
+    let key = WHSEC_KEY;
+    for request in &seen {
+        let id = request.headers.get("webhook-id").context("webhook-id")?;
+        let timestamp = request
+            .headers
+            .get("webhook-timestamp")
+            .context("webhook-timestamp")?;
+        let mac = ring::hmac::sign(
+            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key),
+            format!("{id}.{timestamp}.{}", request.body).as_bytes(),
+        );
+        let expected = format!(
+            "v1,{}",
+            base64::engine::general_purpose::STANDARD.encode(mac.as_ref())
+        );
+        assert_eq!(request.headers.get("webhook-signature"), Some(&expected));
+        let body: Value = serde_json::from_str(&request.body)?;
+        assert_eq!(body["event_id"].as_str(), Some(id.as_str()));
+        assert!(!request.headers.contains_key("x-stride-signature"));
+    }
+    // The retry is the same event under the same webhook-id.
+    assert_eq!(seen[0].headers["webhook-id"], seen[1].headers["webhook-id"]);
+    assert_eq!(
+        journal.get(1)?.context("event")?.state,
+        EventState::Delivered
+    );
+    Ok(())
+}
+
+#[test]
+fn a_malformed_whsec_secret_sends_nothing_and_is_not_printed() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let journal = SqliteEvents::attach(fixture.settings.database.clone());
+    assert!(journal.record_one(&NewEvent::sleep_synced(
+        "2026-12-02",
+        "2026-12-02T05:00:00.000Z"
+    ))?);
+    let secret = "whsec_fixture secret never real!";
+    configure_style(
+        &fixture,
+        "http://127.0.0.1:9/hook",
+        false,
+        SignatureStyle::StandardWebhooks,
+        secret,
+    )?;
+    for args in [
+        &["webhook", "test"][..],
+        &[
+            "webhook",
+            "deliver",
+            "--profile",
+            "owner",
+            "--at",
+            "2026-12-02T17:00:00Z",
+        ][..],
+    ] {
+        let output = fixture.command().args(args).output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains("whsec_") && stderr.contains("Base64"),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains(secret) && !String::from_utf8_lossy(&output.stdout).contains(secret)
+        );
+    }
+    // Nothing was attempted: the event is still pending with no attempts.
+    let event = journal.get(1)?.context("event")?;
+    assert_eq!((event.state, event.attempts), (EventState::Pending, 0));
+    Ok(())
+}
+
 #[test]
 fn configs_without_the_new_sections_load_and_typos_in_them_are_refused() -> Result<()> {
     let fixture = Fixture::new()?;
@@ -369,6 +498,8 @@ fn configs_without_the_new_sections_load_and_typos_in_them_are_refused() -> Resu
     for (section, mistake) in [
         ("webhook", "enable = true"),
         ("webhook", "secret = \"never-here\""),
+        ("webhook", "signature_style = \"svix\""),
+        ("webhook", "signature_header = \"\""),
         ("webhook", "url = \"http://receiver.example/hook\""),
         ("scheduler", "timezone = \"Riyadh\""),
         ("scheduler", "day_interval = 60"),

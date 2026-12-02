@@ -1,8 +1,9 @@
 //! src/interface/webhook.rs delivers journal events to the configured receiver: a signed HTTPS
 //! POST per event from its own thread in `serve --transport http` (never the Garmin slot), with
 //! retries, expiry and dead-lettering recorded in the journal. `stride webhook test` sends a
-//! signed ping; `stride doctor` probes the receiver's host. The secret is read only from each
-//! profile's garmin.env and never appears in output, logs or errors.
+//! signed ping; `stride doctor` probes the receiver's host. Requests carry the configured
+//! `signature_style`. The secret is read only from each profile's garmin.env and never appears
+//! in output, logs or errors.
 
 use super::output::Output;
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
     config::{Settings, WebhookSettings},
     events::{EventState, SqliteEvents},
     secrets::Secrets,
-    webhook::{SECRET_KEY, Verdict, valid_secret, verdict},
+    webhook::{SECRET_KEY, Signer, Verdict, valid_secret, verdict},
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -96,6 +97,19 @@ fn secret(database: &Path) -> Result<Option<String>> {
         .map(str::to_owned))
 }
 
+/// The profile's signer for the configured style; `None` when it has no usable secret.
+fn signer(settings: &Settings) -> Result<Option<Signer>> {
+    secret(&settings.database.path)?
+        .map(|secret| {
+            Signer::new(
+                settings.webhook.signature_style,
+                &settings.webhook.signature_header,
+                &secret,
+            )
+        })
+        .transpose()
+}
+
 /// One attempt's answer: an HTTP status, or the kind of network failure (never the URL).
 struct Answer {
     status: Option<u16>,
@@ -106,21 +120,28 @@ struct Answer {
 fn post(
     client: &Client,
     url: &reqwest::Url,
-    secret: &str,
+    signer: &Signer,
     event_id: &str,
     kind: &str,
     body: Vec<u8>,
 ) -> Answer {
     let timestamp = Utc::now().timestamp();
-    let signature = crate::webhook::signature(secret.as_bytes(), timestamp, &body);
-    let request = client
+    let mut request = client
         .post(url.clone())
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header("X-Stride-Event-Id", event_id)
-        .header("X-Stride-Event-Type", kind)
-        .header("X-Stride-Timestamp", timestamp.to_string())
-        .header("X-Stride-Signature", signature)
-        .body(body);
+        .header(reqwest::header::CONTENT_TYPE, "application/json");
+    for (name, value) in signer.headers(event_id, kind, timestamp, &body) {
+        // Names were validated with the configuration; a bearer secret is kept out of debug output.
+        let Ok(mut value) = reqwest::header::HeaderValue::from_str(&value) else {
+            return Answer {
+                status: None,
+                retry_after: None,
+                failure: Some("invalid header value"),
+            };
+        };
+        value.set_sensitive(name.eq_ignore_ascii_case("authorization"));
+        request = request.header(name, value);
+    }
+    let request = request.body(body);
     match request.send() {
         Ok(response) => Answer {
             status: Some(response.status().as_u16()),
@@ -161,7 +182,7 @@ pub(super) fn deliver_due(
 ) -> Result<usize> {
     let webhook = &settings.webhook;
     let url = webhook.receiver()?;
-    let Some(secret) = secret(&settings.database.path)? else {
+    let Some(signer) = signer(settings)? else {
         return Ok(0);
     };
     crate::history::SqliteHistory::open(settings.database.clone())?;
@@ -186,7 +207,7 @@ pub(super) fn deliver_due(
         let answer = post(
             client,
             &url,
-            &secret,
+            &signer,
             &event.event_id,
             event.kind.as_str(),
             body,
@@ -343,7 +364,7 @@ pub(super) fn run(action: WebhookCommand, settings: &Settings, output: Output<'_
         WebhookCommand::Deliver { profile, at } => {
             profile_name(&profile)?;
             ensure!(
-                secret(&settings.database.path)?.is_some(),
+                signer(settings)?.is_some(),
                 "STRIDE_WEBHOOK_SECRET (at least 16 characters) is missing from garmin.env beside the database"
             );
             let client = client(&settings.webhook)?;
@@ -362,9 +383,10 @@ pub(super) fn run(action: WebhookCommand, settings: &Settings, output: Output<'_
         WebhookCommand::Test { profile } => {
             profile_name(&profile)?;
             let url = settings.webhook.receiver()?;
-            let secret = secret(&settings.database.path)?.context(
+            let signer = signer(settings)?.context(
                 "STRIDE_WEBHOOK_SECRET (at least 16 characters) is missing from garmin.env beside the database",
             )?;
+            let style = settings.webhook.signature_style.as_str();
             let event_id = {
                 use ring::rand::SecureRandom;
                 let mut bytes = [0u8; 16];
@@ -377,7 +399,7 @@ pub(super) fn run(action: WebhookCommand, settings: &Settings, output: Output<'_
             let answer = post(
                 &client(&settings.webhook)?,
                 &url,
-                &secret,
+                &signer,
                 &event_id,
                 "ping",
                 body,
@@ -386,10 +408,10 @@ pub(super) fn run(action: WebhookCommand, settings: &Settings, output: Output<'_
             let host = url.host_str().unwrap_or_default().to_owned();
             let text = match (answer.status, answer.failure) {
                 (Some(status), _) if delivered => {
-                    format!("Webhook ping delivered to {host}: HTTP {status}.")
+                    format!("Webhook ping ({style} signature) delivered to {host}: HTTP {status}.")
                 }
                 (Some(status), _) => format!(
-                    "Webhook ping refused by {host}: HTTP {status}. Check the receiver's secret and path."
+                    "Webhook ping ({style} signature) refused by {host}: HTTP {status}. Check the receiver's secret, signature style and path."
                 ),
                 (None, failure) => format!(
                     "Webhook ping to {host} failed: {}. Check webhook.url and the network path.",
@@ -397,7 +419,7 @@ pub(super) fn run(action: WebhookCommand, settings: &Settings, output: Output<'_
                 ),
             };
             output.message(
-                &json!({"delivered":delivered,"host":host,"http_status":answer.status,"failure":answer.failure,"event_id":event_id}),
+                &json!({"delivered":delivered,"host":host,"http_status":answer.status,"failure":answer.failure,"event_id":event_id,"signature_style":style}),
                 &text,
             )?;
             ensure!(delivered, "webhook ping was not accepted");

@@ -69,6 +69,12 @@ system service and a user-only install. The chosen mode and directories are reco
 in `install.env` (`/etc/garmin-stride/` or the data directory) and later runs keep them;
 a flag that contradicts the record stops the installer instead of moving files.
 
+When you replace the binary of an existing install with a newer release, migrate
+the access registry and each profile database before relying on the service:
+`stride --config /etc/garmin-stride/config.toml users init` (in user mode,
+`<data>/config.toml`) and `stride init`. The steps and what each command migrates
+are in [Upgrade to a new release](configuration.md#upgrade-to-a-new-release).
+
 <details>
 <summary>Non-interactive install for agents</summary>
 

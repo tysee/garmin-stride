@@ -16,7 +16,7 @@ pub use health::HealthSettings;
 mod scheduler;
 pub use scheduler::{DueSettings, LocalTime, SchedulerSettings, WindowSettings};
 mod webhook;
-pub use webhook::WebhookSettings;
+pub use webhook::{DEFAULT_SIGNATURE_HEADER, SignatureStyle, WebhookSettings};
 mod network;
 pub use network::{GarminNetwork, garmin_network, update_garmin_network};
 

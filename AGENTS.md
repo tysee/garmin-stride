@@ -76,7 +76,9 @@ tools through mise. Do not install tools or dependencies without authorization.
   is free and yields to MCP at its next step (`network_gate.rs`). A refused credential
   pauses the reads that need it until its file changes. It never writes to Garmin.
 - `src/webhook/`: the pure outgoing contract: schema-1 body (at most 1 KiB, identifiers
-  only), `v1=` HMAC-SHA256 over `timestamp + "." + body`, and the retry verdict (2xx
+  only), the headers of each `[webhook] signature_style` (`stride`, the default and the
+  v0.6.0 canon: `v1=` HMAC-SHA256 over `timestamp + "." + body`; `standard-webhooks` with a
+  `whsec_` Base64 key; `stripe` in a configurable header; `github`; `bearer`), and the retry verdict (2xx
   delivered; 408/429/5xx/network retried from `backoff_base_seconds`, doubling to 1 h with
   20% jitter and Retry-After honoured; other answers and the last attempt dead; older than
   `max_age_hours` expired). `src/interface/webhook.rs` sends from its own thread in

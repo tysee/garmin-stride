@@ -24,7 +24,9 @@ stride status
 
 `config init` writes `config.toml` unless it already exists. `init` creates the
 database and applies migrations. Nothing else creates or migrates storage, so run
-`init` again after updating.
+`init` again after updating. With HTTP access set up, also run `stride users init`
+with the server config after updating: it migrates the access registry, which `init`
+does not touch. See [Upgrade to a new release](configuration.md#upgrade-to-a-new-release).
 
 ## Connect Garmin
 

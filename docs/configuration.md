@@ -25,6 +25,39 @@ Configurations written before a section existed keep loading: every section of
 `[scheduler]`, `[scheduler.due]` and `[webhook]` is optional and off by default.
 A misspelled key in any section is refused rather than ignored.
 
+## Upgrade to a new release
+
+Replacing the `stride` binary does not migrate any storage. Before starting `serve`
+on the new binary, run both commands below, as the account that owns the data
+(the installer's `stride` launcher already does that):
+
+| Command | Migrates | Run it |
+| --- | --- | --- |
+| `stride --config SERVER_CONFIG users init` | The access registry: users, keys and grants (`access.registry_path` of the server config) | Once, with the server config |
+| `stride --config PROFILE_CONFIG init` | One profile database: activities, health, workouts and events | Once per profile |
+
+With the installer's layout, the server config is `/etc/garmin-stride/config.toml` in
+system mode and `<data>/config.toml` in user mode; profile configs are
+`<data>/profiles/<name>/config.toml`, and the `stride` launcher already points at the
+last installed profile:
+
+```sh
+sudo systemctl stop garmin-stride.service      # system mode
+stride --config /etc/garmin-stride/config.toml users init
+stride init
+sudo systemctl start garmin-stride.service
+```
+
+Both commands are idempotent and keep existing users, keys and data. Skipping
+`users init` leaves the server and every `stride users` command refusing to open the
+registry with "access registry schema N is older than this release needs"; skipping
+`init` makes profile reads stop with "unsupported database schema".
+
+**0.5.x to 0.6.0:** the registry moves to version 3 (the `background_sync` grant)
+and each profile database to schema 16 (activity details, the event journal and the
+scheduler). Users registered before 0.6.0 keep `background_sync` off; only
+`stride users allow-background-sync USER` turns it on.
+
 <details>
 <summary>Upgrading an older development install</summary>
 
@@ -116,8 +149,13 @@ webhooks](background-and-webhooks.md) explains what they do and how to turn them
 | `webhook.max_attempts`, `backoff_base_seconds` | `8`, `30` | Retries double from the base up to one hour, ±20% |
 | `webhook.max_age_hours` | `24` | Older events are closed as expired instead of sent |
 | `webhook.proxy_url`, `extra_ca_file` | none | Receiver proxy and PEM roots, as for `[garmin]` |
+| `webhook.signature_style` | `stride` | How requests are signed: `stride`, `standard-webhooks`, `stripe`, `github` or `bearer` ([formats](background-and-webhooks.md#signature-styles)) |
+| `webhook.signature_header` | `Stripe-Signature` | Header name for the `stripe` style only; must not be a header Stride sets itself |
 
 The webhook signing secret is not a configuration value. It is
 `STRIDE_WEBHOOK_SECRET` (at least 16 characters) in each profile's private
 `garmin.env` beside its database, next to the Personal API key, and is read only
-from there, never from the server's environment.
+from there, never from the server's environment. Every signature style uses this one
+secret. For `standard-webhooks`, store it as `whsec_<base64>` (the form such receivers
+generate): Stride then signs with the decoded bytes. A `whsec_` value that is not valid
+Base64 stops delivery with a configuration error, and nothing is sent.

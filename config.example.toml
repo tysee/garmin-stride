@@ -119,3 +119,11 @@ max_age_hours = 24
 # Like [garmin]: unset, HTTPS_PROXY/ALL_PROXY/NO_PROXY apply.
 # proxy_url = "http://proxy.internal:3128"
 # extra_ca_file = "receiver-ca.pem"
+# How each request is signed, so the receiver can check it came from this server. All use
+# STRIDE_WEBHOOK_SECRET from garmin.env. stride (default; X-Stride-Signature: v1=<hex>),
+# standard-webhooks (webhook-id/-timestamp/-signature; store the secret as whsec_<base64>),
+# stripe (one header: t=<unix>,v1=<hex>), github (X-Hub-Signature-256) or bearer
+# (Authorization: Bearer <secret>, no HMAC; only over https).
+signature_style = "stride"
+# Only for signature_style = "stripe": the name of its single signature header.
+# signature_header = "Stripe-Signature"

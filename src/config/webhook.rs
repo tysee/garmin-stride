@@ -1,10 +1,55 @@
 //! src/config/webhook.rs defines the optional outgoing webhook: where journal events are POSTed,
 //! with what timeout, retry and age limits, and through which proxy and extra trust roots.
 //! The signing secret is never configured here; it lives in each profile's private garmin.env.
+//! Only how requests are signed is chosen here: Stride's own headers or a style a third-party
+//! receiver already verifies (Standard Webhooks, Stripe, GitHub, or a plain bearer secret).
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+/// How each request proves it comes from this server; every style uses the same secret.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignatureStyle {
+    /// `X-Stride-Signature: v1=<hex HMAC-SHA256 of "timestamp.body">` (v0.6.0 and later).
+    #[default]
+    Stride,
+    /// `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64>` (standardwebhooks.com).
+    StandardWebhooks,
+    /// One header (`signature_header`): `t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`.
+    Stripe,
+    /// `X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the body>`.
+    Github,
+    /// `Authorization: Bearer <secret>`, no HMAC.
+    Bearer,
+}
+impl SignatureStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stride => "stride",
+            Self::StandardWebhooks => "standard-webhooks",
+            Self::Stripe => "stripe",
+            Self::Github => "github",
+            Self::Bearer => "bearer",
+        }
+    }
+}
+
+/// Default name of the single `stripe`-style signature header.
+pub const DEFAULT_SIGNATURE_HEADER: &str = "Stripe-Signature";
+/// Headers Stride sets itself or HTTP owns; a `stripe`-style header must not replace them.
+const RESERVED_HEADERS: [&str; 9] = [
+    "content-type",
+    "content-length",
+    "host",
+    "connection",
+    "transfer-encoding",
+    "user-agent",
+    "x-stride-event-id",
+    "x-stride-event-type",
+    "x-stride-timestamp",
+];
 
 /// Outgoing event delivery; every field has a default so older configurations keep loading.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -24,6 +69,10 @@ pub struct WebhookSettings {
     pub proxy_url: Option<String>,
     /// Extra PEM trust roots for the receiver, relative to the configuration file.
     pub extra_ca_file: Option<PathBuf>,
+    /// How requests are signed; `stride` keeps the v0.6.0 headers byte for byte.
+    pub signature_style: SignatureStyle,
+    /// Header name for `signature_style = "stripe"`; ignored by every other style.
+    pub signature_header: String,
 }
 impl Default for WebhookSettings {
     fn default() -> Self {
@@ -36,6 +85,8 @@ impl Default for WebhookSettings {
             max_age_hours: 24,
             proxy_url: None,
             extra_ca_file: None,
+            signature_style: SignatureStyle::Stride,
+            signature_header: DEFAULT_SIGNATURE_HEADER.into(),
         }
     }
 }
@@ -102,6 +153,13 @@ impl WebhookSettings {
                 .as_ref()
                 .is_none_or(|path| !path.as_os_str().is_empty()),
             "webhook.extra_ca_file must not be empty"
+        );
+        let header = self.signature_header.as_str();
+        ensure!(
+            !header.is_empty()
+                && reqwest::header::HeaderName::from_bytes(header.as_bytes()).is_ok()
+                && !RESERVED_HEADERS.contains(&header.to_ascii_lowercase().as_str()),
+            "webhook.signature_header must be a non-empty HTTP header name that Stride does not set itself"
         );
         Ok(())
     }
@@ -179,6 +237,19 @@ mod tests {
                 proxy_url: Some("http://proxy.example.test:3128/path".into()),
                 ..base.clone()
             },
+            WebhookSettings {
+                signature_style: SignatureStyle::Stripe,
+                signature_header: String::new(),
+                ..base.clone()
+            },
+            WebhookSettings {
+                signature_header: "Stripe Signature".into(),
+                ..base.clone()
+            },
+            WebhookSettings {
+                signature_header: "X-Stride-Timestamp".into(),
+                ..base.clone()
+            },
         ] {
             assert!(broken.validate().is_err(), "{broken:?}");
         }
@@ -190,5 +261,29 @@ mod tests {
             .validate()
             .is_ok()
         );
+    }
+
+    #[test]
+    fn signature_styles_parse_in_kebab_case_and_default_to_stride() -> Result<()> {
+        let default: WebhookSettings = toml::from_str("")?;
+        assert_eq!(default.signature_style, SignatureStyle::Stride);
+        assert_eq!(default.signature_header, "Stripe-Signature");
+        for (text, style) in [
+            ("stride", SignatureStyle::Stride),
+            ("standard-webhooks", SignatureStyle::StandardWebhooks),
+            ("stripe", SignatureStyle::Stripe),
+            ("github", SignatureStyle::Github),
+            ("bearer", SignatureStyle::Bearer),
+        ] {
+            let parsed: WebhookSettings = toml::from_str(&format!("signature_style = \"{text}\""))?;
+            assert_eq!(parsed.signature_style, style);
+            assert_eq!(style.as_str(), text);
+        }
+        assert!(toml::from_str::<WebhookSettings>("signature_style = \"svix\"").is_err());
+        let custom: WebhookSettings = toml::from_str(
+            "signature_style = \"stripe\"\nsignature_header = \"X-Receiver-Signature\"",
+        )?;
+        assert!(custom.validate().is_ok());
+        Ok(())
     }
 }

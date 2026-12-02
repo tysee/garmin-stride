@@ -138,7 +138,10 @@ the day has any activity. The check needs background sync to be on.
    printf 'STRIDE_WEBHOOK_SECRET="%s"\n' "$(openssl rand -hex 32)" >> /path/to/data/garmin.env
    ```
 
-   Give the receiver the same value through its own secret store. The secret is never
+   Give the receiver the same value through its own secret store. If the receiver
+   expects a [signature style](#signature-styles) other than Stride's own, set
+   `signature_style` too; a Standard Webhooks receiver usually hands you a
+   `whsec_…` secret, which goes into `garmin.env` unchanged. The secret is never
    part of `config.toml`. Stride does not print it, log it or return it in errors,
    `config show`, `doctor` or capabilities.
 3. Check the path and the secret, then restart the server:
@@ -160,15 +163,56 @@ Each event is one `POST` with a JSON body of at most 1 KiB:
  "data":{"garmin_id":"…","sport":"strength_training"}}
 ```
 
+Every request carries these headers, whatever the signature style:
+
 | Header | Value |
 | --- | --- |
+| `Content-Type` | `application/json` |
 | `X-Stride-Event-Id` | Same as `event_id`; stays the same on every retry |
 | `X-Stride-Event-Type` | Same as `type` |
 | `X-Stride-Timestamp` | Unix seconds when this attempt was signed |
+
+With the default `signature_style = "stride"`, the proof is one more header:
+
+| Header | Value |
+| --- | --- |
 | `X-Stride-Signature` | `v1=` followed by the hex HMAC-SHA256 of `timestamp + "." + body` under the secret |
 
 `profile` is the user name from the access registry. `stride webhook test` sends
 `"type":"ping"`, which receivers may ignore.
+
+### Signature styles
+
+Some receivers only accept a signature format they already know. `[webhook]
+signature_style` picks the proof Stride adds; the body, the headers above, retries and
+the secret's location stay the same. In the table, `secret` is the UTF-8 bytes of
+`STRIDE_WEBHOOK_SECRET`, `body` the raw request body, `id` the `event_id` and `t` the
+attempt's Unix seconds (the same value as `X-Stride-Timestamp`).
+
+| `signature_style` | Headers added | Signed string and encoding |
+| --- | --- | --- |
+| `stride` (default) | `X-Stride-Signature: v1=<hex>` | HMAC-SHA256 of `t.body`, lowercase hex |
+| `standard-webhooks` | `webhook-id: <id>`, `webhook-timestamp: <t>`, `webhook-signature: v1,<base64>` | HMAC-SHA256 of `id.t.body`, standard Base64 with padding |
+| `stripe` | `<signature_header>: t=<t>,v1=<hex>` (default `Stripe-Signature`) | HMAC-SHA256 of `t.body`, lowercase hex |
+| `github` | `X-Hub-Signature-256: sha256=<hex>` | HMAC-SHA256 of `body` only, lowercase hex |
+| `bearer` | `Authorization: Bearer <secret>` | None: the secret itself is sent |
+
+- **Standard Webhooks key.** When the secret starts with `whsec_`, the rest is decoded
+  from Base64 and the HMAC uses those raw bytes, as the [Standard
+  Webhooks](https://www.standardwebhooks.com/) specification and its libraries do. Without
+  the prefix, the UTF-8 bytes of the secret are used, which third-party Standard Webhooks
+  libraries do not expect: keep the secret in the `whsec_<base64>` form for them. An
+  invalid Base64 value after `whsec_` is a configuration error and nothing is sent.
+- **Stripe key.** The secret is used as is, including any `whsec_` prefix, like
+  Stripe's own libraries.
+- **`github` and `bearer`** do not sign the time, so a receiver cannot reject replayed
+  requests by age; prefer an HMAC style with a timestamp. `bearer` sends the secret
+  itself on every request: use it only over `https`. Stride never logs it.
+- `webhook-id` is the `event_id`, so a retried event keeps the same id. For
+  `stride webhook test`, it is the ping's own id.
+
+`stride webhook test` prints the style it used. A receiver that refuses the ping
+(for example with 401) usually expects another style or another secret.
 
 ### Delivery
 
@@ -222,7 +266,29 @@ def accept(secret: bytes, headers: dict, body: bytes) -> dict | None:
     return event
 ```
 
-Sign the raw body bytes exactly as received, before any JSON parsing. Answer 2xx
+The same check for the `standard-webhooks` and `stripe` styles, replacing the
+signature lines above:
+
+```python
+import base64
+
+# standard-webhooks: headers webhook-id, webhook-timestamp, webhook-signature
+def standard_webhooks_ok(secret: str, headers: dict, body: bytes) -> bool:
+    key = base64.b64decode(secret.removeprefix("whsec_")) if secret.startswith("whsec_") else secret.encode()
+    signed = f'{headers["webhook-id"]}.{headers["webhook-timestamp"]}.'.encode() + body
+    expected = "v1," + base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+    # The header may list several space-separated signatures during key rotation.
+    return any(hmac.compare_digest(expected, s) for s in headers["webhook-signature"].split())
+
+# stripe: one header such as Stripe-Signature: t=1764694211,v1=<hex>
+def stripe_ok(secret: str, header: str, body: bytes) -> bool:
+    parts = dict(item.split("=", 1) for item in header.split(","))
+    expected = hmac.new(secret.encode(), parts["t"].encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, parts.get("v1", ""))
+```
+
+Check the timestamp's age and the `event_id` as in `accept` above. Sign the raw body
+bytes exactly as received, before any JSON parsing. Answer 2xx
 quickly and do slow work afterwards; any non-retryable answer closes the event as
 `dead`.
 

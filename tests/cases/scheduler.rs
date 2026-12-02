@@ -301,3 +301,44 @@ fn the_server_syncs_in_the_background_only_with_both_keys() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_registry_from_before_background_sync_asks_for_users_init_and_keeps_its_users() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    crate::common::register_user(&fixture, &fixture, "owner")?;
+    // The registry as v0.5.x left it: schema 2, no background_sync column.
+    let registry = rusqlite::Connection::open(&fixture.settings.access.registry_path)?;
+    registry
+        .execute_batch("ALTER TABLE users DROP COLUMN background_sync; PRAGMA user_version = 2;")?;
+    drop(registry);
+    let list = || fixture.command().args(["users", "list"]).output();
+    let before = list()?;
+    let stderr = String::from_utf8_lossy(&before.stderr);
+    assert!(!before.status.success());
+    assert!(
+        stderr.contains("schema 2 is older") && stderr.contains("stride users init"),
+        "{stderr}"
+    );
+    for _ in 0..2 {
+        // Idempotent: a second run changes nothing.
+        let init = fixture.command().args(["users", "init"]).output()?;
+        ensure!(
+            init.status.success(),
+            "{}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+    }
+    let after = list()?;
+    ensure!(
+        after.status.success(),
+        "{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+    let users: Value = serde_json::from_slice(&after.stdout)?;
+    let text = users.to_string();
+    // The user survives; the new grant stays off until an administrator gives it.
+    assert!(text.contains("\"user\":\"owner\""), "{text}");
+    assert!(text.contains("\"background_sync\":false"), "{text}");
+    Ok(())
+}

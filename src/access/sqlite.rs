@@ -7,6 +7,9 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::time::Duration;
 
+/// Schema version the forward migrations below reach; only `initialize` applies them.
+const REGISTRY_VERSION: u32 = 3;
+
 /// SQLite adapter for a registry separate from all users' activity databases.
 pub struct SqliteAccess {
     settings: DatabaseSettings,
@@ -23,7 +26,7 @@ impl SqliteAccess {
         let tx = db.transaction()?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            version <= 3,
+            version <= REGISTRY_VERSION,
             "access registry schema is newer than this application"
         );
         if version == 0 {
@@ -64,7 +67,14 @@ impl SqliteAccess {
         db.pragma_update(None, "cache_size", -i64::from(self.settings.cache_kib))?;
         db.pragma_update(None, "foreign_keys", true)?;
         let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version == 3, "unsupported access registry; run users init");
+        ensure!(
+            version <= REGISTRY_VERSION,
+            "access registry schema {version} is newer than this application ({REGISTRY_VERSION})"
+        );
+        ensure!(
+            version == REGISTRY_VERSION,
+            "access registry schema {version} is older than this release needs ({REGISTRY_VERSION}); after replacing the binary run `stride users init` with the server config (and `stride init` for each profile)"
+        );
         Ok(db)
     }
 }
