@@ -14,6 +14,7 @@ pub enum EventType {
     ActivityCreated,
     SleepSynced,
     WeightRecorded,
+    DailySummaryUpdated,
     CoachScheduleChanged,
     WorkoutDueNoActivity,
     GarminSessionExpired,
@@ -24,6 +25,7 @@ impl EventType {
             Self::ActivityCreated => "activity_created",
             Self::SleepSynced => "sleep_synced",
             Self::WeightRecorded => "weight_recorded",
+            Self::DailySummaryUpdated => "daily_summary_updated",
             Self::CoachScheduleChanged => "coach_schedule_changed",
             Self::WorkoutDueNoActivity => "workout_due_no_activity",
             Self::GarminSessionExpired => "garmin_session_expired",
@@ -34,6 +36,7 @@ impl EventType {
             Self::ActivityCreated,
             Self::SleepSynced,
             Self::WeightRecorded,
+            Self::DailySummaryUpdated,
             Self::CoachScheduleChanged,
             Self::WorkoutDueNoActivity,
             Self::GarminSessionExpired,
@@ -163,6 +166,20 @@ impl NewEvent {
             },
         }
     }
+    /// Yesterday's stored daily summary (steps, calories, intensity minutes, stress and the
+    /// other daily totals) changed when it was read again; `at` tells one change from another.
+    pub fn daily_summary_updated(date: &str, at: &str) -> Self {
+        Self {
+            kind: EventType::DailySummaryUpdated,
+            dedupe_key: format!("daily_summary_updated:{date}:{at}"),
+            occurred_at: at.into(),
+            date: Some(date.into()),
+            data: EventData {
+                date: Some(date.into()),
+                ..EventData::default()
+            },
+        }
+    }
     /// The Coach schedule of a window changed. `fact` distinguishes one change from another:
     /// a digest of the new schedule (Garmin) or the journal row that applied it (Stride).
     pub fn coach_schedule_changed(
@@ -260,6 +277,7 @@ mod tests {
             NewEvent::activity_created("1", "running", "2026-12-02", "t"),
             NewEvent::sleep_synced("2026-12-02", "t"),
             NewEvent::weight_recorded("2026-12-02", "2026-12-02T05:00:00.000Z", "t"),
+            NewEvent::daily_summary_updated("2026-12-02", "t"),
             NewEvent::coach_schedule_changed("2026-11-30", "2026-12-06", "garmin", "ab", "t"),
             NewEvent::workout_due_no_activity(9, "2026-12-02", 7, "t"),
             NewEvent::garmin_session_expired(CredentialKind::ConnectSession, 1, "t"),

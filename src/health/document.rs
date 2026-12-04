@@ -24,6 +24,9 @@ pub struct DatasetDocument {
     pub source: String,
     pub records: Vec<RecordDocument>,
     pub sample_count: usize,
+    /// Present only when this dataset was read again after the day's `synced_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreshed_at: Option<String>,
 }
 /// All readiness snapshots retain their timestamp and context.
 #[derive(Serialize, Deserialize)]
@@ -69,6 +72,7 @@ impl From<HealthDay> for DayDocument {
                             status: status.into(),
                             source: s.metric.source().into(),
                             sample_count: s.sample_count,
+                            refreshed_at: s.refreshed_at,
                             records: s
                                 .records
                                 .into_iter()
@@ -115,6 +119,7 @@ impl TryFrom<DayDocument> for HealthDay {
                 Ok(Section {
                     metric: name.parse()?,
                     sample_count: s.sample_count,
+                    refreshed_at: s.refreshed_at,
                     records: s
                         .records
                         .into_iter()

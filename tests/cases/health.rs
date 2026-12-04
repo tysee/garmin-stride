@@ -221,6 +221,7 @@ pub(super) fn seed_health(fixture: &Fixture, steps: f64) -> Result<()> {
                             vec![]
                         },
                         sample_count: usize::from(metric == Metric::HeartRate),
+                        refreshed_at: None,
                     },
                     samples: if metric == Metric::HeartRate {
                         vec![Sample {
@@ -235,7 +236,8 @@ pub(super) fn seed_health(fixture: &Fixture, steps: f64) -> Result<()> {
             })
         }
     }
-    let repository = SqliteHealth::open(fixture.settings.database.clone())?;
+    let repository =
+        SqliteHealth::open(fixture.settings.database.clone(), chrono_tz::Asia::Riyadh)?;
     let limits = Limits {
         max_days: 31,
         max_samples_per_day: 20000,
@@ -254,7 +256,10 @@ fn health_coverage_counts_days_with_data_per_metric() -> Result<()> {
     let f = Fixture::new()?;
     f.init()?;
     let service = HealthService::new(
-        Arc::new(SqliteHealth::open(f.settings.database.clone())?),
+        Arc::new(SqliteHealth::open(
+            f.settings.database.clone(),
+            chrono_tz::Asia::Riyadh,
+        )?),
         f.settings.health.limits(),
     );
     let empty = service.coverage()?;
@@ -297,7 +302,10 @@ fn health_transaction_rolls_back_samples_and_document_together() -> Result<()> {
     let f = Fixture::new()?;
     f.init()?;
     let service = HealthService::new(
-        Arc::new(SqliteHealth::open(f.settings.database.clone())?),
+        Arc::new(SqliteHealth::open(
+            f.settings.database.clone(),
+            chrono_tz::Asia::Riyadh,
+        )?),
         f.settings.health.limits(),
     );
     let empty = service.summary()?;

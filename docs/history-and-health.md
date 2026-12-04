@@ -86,6 +86,9 @@ an issue.
 - `not_synced`: no local import covers the requested day or evidence window.
 - `no_data`: the import completed, but Garmin supplied no observations.
 - An import timestamp says when Stride fetched data, not when it was measured.
+- `refreshed_at` on a dataset means Stride read that dataset alone again after the
+  day's import (`synced_at`). Background sync does this for the daily summary and
+  weigh-ins during the day; the day's other datasets are as of `synced_at`.
 - Readiness keeps each snapshot's time and context; an old score is not today's score.
 - Body Battery is Garmin's energy estimate, not the watch battery level.
 

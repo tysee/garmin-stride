@@ -45,9 +45,9 @@ pub trait HealthSource {
     /// Fetch and validate all supported datasets for exactly one calendar day.
     fn day(&self, date: Date) -> Result<DayImport, HealthError>;
 }
-/// A source that reads the weigh-ins of one day on their own (one request).
-pub trait WeightSource {
-    fn weight(&self, date: Date) -> Result<Section, HealthError>;
+/// A source that reads one summary-only dataset of a day on its own (one request each).
+pub trait SectionSource {
+    fn section(&self, date: Date, metric: Metric) -> Result<Section, HealthError>;
 }
 /// Resource bounds used identically by CLI and MCP.
 #[derive(Clone, Copy)]
@@ -158,30 +158,44 @@ impl HealthService {
         transaction.commit()?;
         Ok(day)
     }
-    /// Refresh only the weigh-ins of a day that is already stored; the day's other datasets,
-    /// samples and `synced_at` stay as the last full import left them. `None` means the day
-    /// was never imported, so the caller imports it whole instead.
-    pub fn refresh_weight(
+    /// Read the given summary-only datasets of a stored day again and replace just those,
+    /// marked `refreshed_at`; the day's other datasets, its samples and `synced_at` stay as the
+    /// last full import left them. `None` means the day was never imported, so nothing is read.
+    pub fn refresh_sections(
         &self,
-        source: &impl WeightSource,
+        source: &impl SectionSource,
         date: Date,
+        metrics: &[Metric],
         now: impl FnOnce() -> String,
     ) -> Result<Option<HealthDay>, HealthError> {
+        if metrics.is_empty() || metrics.iter().any(|m| m.has_samples()) {
+            return Err(HealthError::Invalid(
+                "a refresh reads one or more datasets without samples".into(),
+            ));
+        }
         let Some(mut day) = self.repository.days(date, date)?.into_iter().next() else {
             return Ok(None);
         };
-        let section = source.weight(date)?;
-        if section.metric != Metric::Weight {
-            return Err(HealthError::Upstream(
-                "weight refresh returned another dataset".into(),
-            ));
+        let mut fresh = Vec::with_capacity(metrics.len());
+        for &metric in metrics {
+            let section = source.section(date, metric)?;
+            if section.metric != metric {
+                return Err(HealthError::Upstream(
+                    "dataset refresh returned another dataset".into(),
+                ));
+            }
+            fresh.push(section);
         }
-        match day.sections.iter_mut().find(|s| s.metric == Metric::Weight) {
-            Some(stored) => *stored = section,
-            None => day.sections.push(section),
+        let at = now();
+        for mut section in fresh {
+            section.refreshed_at = Some(at.clone());
+            match day.sections.iter_mut().find(|s| s.metric == section.metric) {
+                Some(stored) => *stored = section,
+                None => day.sections.push(section),
+            }
         }
         let mut transaction = self.repository.begin()?;
-        transaction.replace_summary(&day, &now())?;
+        transaction.replace_summary(&day, &at)?;
         transaction.commit()?;
         Ok(Some(day))
     }

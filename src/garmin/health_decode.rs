@@ -84,6 +84,7 @@ pub(super) fn decode(
             metric,
             records,
             sample_count: samples.len(),
+            refreshed_at: None,
         },
         samples,
     ))

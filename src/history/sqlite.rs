@@ -12,7 +12,7 @@ use super::{
 };
 use crate::config::DatabaseSettings;
 
-const SCHEMA_VERSION: u32 = 16;
+const SCHEMA_VERSION: u32 = 17;
 const INITIAL_SCHEMA: &str = include_str!("../../migrations/0001_history.sql");
 
 /// SQLite history adapter. Connections are short-lived and never pooled.
@@ -150,7 +150,15 @@ impl SqliteHistory {
                 .context("applying background scheduler migration")?;
             transaction.pragma_update(None, "user_version", 16)?;
         }
-        debug_assert_eq!(SCHEMA_VERSION, 16);
+        if version < 17 {
+            transaction
+                .execute_batch(include_str!(
+                    "../../migrations/0017_daily_summary_refresh.sql"
+                ))
+                .context("applying daily summary refresh migration")?;
+            transaction.pragma_update(None, "user_version", 17)?;
+        }
+        debug_assert_eq!(SCHEMA_VERSION, 17);
         transaction.commit().context("committing history migration")
     }
 

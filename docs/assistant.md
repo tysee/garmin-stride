@@ -215,7 +215,7 @@ explicit tool as before. Data the background imported is read with the same loca
 tools. Background ticks never write to Garmin.
 
 `get_events_v1` lists what changed, in `seq` order: `activity_created`,
-`sleep_synced`, `weight_recorded`, `coach_schedule_changed`,
+`sleep_synced`, `weight_recorded`, `daily_summary_updated`, `coach_schedule_changed`,
 `workout_due_no_activity` and `garmin_session_expired`. Pass `next_after_seq` back as
 `after_seq` to continue. An event holds only its type, dates and Garmin IDs, never
 names or measured values. Read the matching tool, such as `get_activity_v1` or

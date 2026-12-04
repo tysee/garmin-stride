@@ -58,6 +58,13 @@ and each profile database to schema 16 (activity details, the event journal and 
 scheduler). Users registered before 0.6.0 keep `background_sync` off; only
 `stride users allow-background-sync USER` turns it on.
 
+**0.7.x to 0.8.0:** each profile database moves to schema 17 (the
+`daily_summary_updated` event and the scheduler's record of yesterday's final read);
+the registry is unchanged. Event numbers carry on, so a receiver's `after_seq` stays
+valid. A 0.7.x binary cannot open a schema-17 database. Days before yesterday that went
+stale under 0.7.x stay as they are; refresh them once with
+`stride health sync --start ... --end ...`.
+
 <details>
 <summary>Upgrading an older development install</summary>
 
@@ -137,9 +144,9 @@ webhooks](background-and-webhooks.md) explains what they do and how to turn them
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `scheduler.enabled` | `false` | Run background ticks in `serve --transport http`; each profile also needs `stride users allow-background-sync USER` |
-| `scheduler.timezone` | `Asia/Riyadh` | IANA zone for every local time below; daylight saving is followed |
-| `scheduler.windows` | 05:30–10:30 every 15 min | Up to 8 morning windows polled often until the day's sleep is synced |
-| `scheduler.day_interval_minutes` | `60` | Interval outside windows and after waking |
+| `scheduler.timezone` | `Asia/Riyadh` | IANA zone for every local time below; daylight saving is followed. Also the zone in which `daily_summary_updated` decides which day is yesterday |
+| `scheduler.windows` | 05:30–10:30 every 15 min | Up to 8 morning windows polled often until the day's sleep is synced; yesterday's final read waits for the sleep, with one fallback read at their end |
+| `scheduler.day_interval_minutes` | `60` | Interval outside windows and after waking; also how often today's daily summary is refreshed |
 | `scheduler.night_from`, `night_to`, `night_interval_minutes` | 23:00, 05:00, `0` | Night spacing; `0` sleeps until the night ends |
 | `scheduler.min_interval_minutes`, `jitter_percent` | `5`, `10` | Floor and random spread of every interval |
 | `scheduler.coach_interval_minutes` | `120` | How often the current Coach week is re-read |

@@ -1,7 +1,8 @@
 //! src/scheduler/policy.rs is the pure background-sync policy: given the current instant, a
-//! profile's state and the configuration, it decides what one tick imports and when the next
-//! tick runs. It reads no clock and no storage, so every rule is a table test. Local times are
-//! resolved in the configured IANA zone, so windows follow daylight-saving changes.
+//! profile's state and the configuration, it decides what one tick imports (today's health,
+//! and once a day the final read of yesterday's) and when the next tick runs. It reads no
+//! clock and no storage, so every rule is a table test. Local times are resolved in the
+//! configured IANA zone, so windows follow daylight-saving changes.
 
 use crate::config::SchedulerSettings;
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
@@ -12,6 +13,12 @@ use chrono_tz::Tz;
 pub struct ProfileState {
     /// `sleep_synced` was recorded for the local date of `now`: the user woke up.
     pub slept_today: bool,
+    /// Yesterday's final health read is done: it ran with today's sleep synced, so after the
+    /// watch's morning upload (`settled_on` is yesterday's local date).
+    pub yesterday_settled: bool,
+    /// Yesterday was read once without a sleep record, when the morning windows closed
+    /// (`fallback_read_on`); a sleep synced later still earns the final read.
+    pub yesterday_fallback_read: bool,
     /// Consecutive ticks that failed; 0 after a successful one.
     pub failures: u32,
     pub last_coach_at: Option<DateTime<Utc>>,
@@ -52,14 +59,24 @@ impl Mode {
     }
 }
 
-/// How one tick refreshes the local day's health.
+/// How one tick reads a local day's health.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthPlan {
     Skip,
-    /// The whole day, every dataset: until the day's sleep is synced.
+    /// The whole day, every dataset (Personal API and Connect).
     Day,
-    /// Only weigh-ins, one request: after waking up.
-    WeightOnly,
+    /// The daily summary and weigh-ins only, two requests through the Personal API.
+    Summary,
+}
+
+/// When yesterday's final read may run within a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// Not in this tick: done already, the morning is still open, or no credential works.
+    Skip,
+    /// Only once this tick's import of today has found the night's sleep.
+    AfterSleep,
+    Now,
 }
 
 /// The imports of one tick.
@@ -68,13 +85,20 @@ pub struct Plan {
     pub activities: bool,
     pub strength: bool,
     pub health: HealthPlan,
+    /// Yesterday's final read, at most once a day after the watch's morning sync.
+    pub yesterday: HealthPlan,
+    pub settle: Settle,
     pub coach: bool,
     /// A `workout_due_no_activity` check time has come.
     pub due_check: bool,
 }
 impl Plan {
     pub fn is_empty(&self) -> bool {
-        !self.activities && !self.strength && self.health == HealthPlan::Skip && !self.coach
+        !self.activities
+            && !self.strength
+            && self.health == HealthPlan::Skip
+            && self.settle == Settle::Skip
+            && !self.coach
     }
 }
 
@@ -106,8 +130,25 @@ fn in_night(settings: &SchedulerSettings, time: NaiveTime) -> bool {
     }
 }
 
+/// Whether the morning windows of `now`'s local day are over: yesterday is read for the last
+/// time then even without a sleep record (a night without the watch). No windows: at once.
+fn morning_over(now: DateTime<Utc>, settings: &SchedulerSettings, zone: Tz) -> bool {
+    let time = now.with_timezone(&zone).time();
+    settings
+        .windows
+        .iter()
+        .map(|w| w.to.0)
+        .max()
+        .is_none_or(|end| time >= end)
+}
+
 /// The imports a tick at `now` performs.
-pub fn plan(now: DateTime<Utc>, state: &ProfileState, settings: &SchedulerSettings) -> Plan {
+pub fn plan(
+    now: DateTime<Utc>,
+    state: &ProfileState,
+    settings: &SchedulerSettings,
+    zone: Tz,
+) -> Plan {
     let due_check = state.due_checks.iter().any(|at| *at <= now);
     let personal = !state.personal_paused;
     let connect = !state.connect_paused;
@@ -116,21 +157,45 @@ pub fn plan(now: DateTime<Utc>, state: &ProfileState, settings: &SchedulerSettin
         || state.last_coach_at.is_none_or(|last| {
             now - last >= Duration::minutes(i64::from(settings.coach_interval_minutes))
         });
+    // Readiness is read through Connect, so a day import needs both credentials; the summary
+    // refresh needs only the Personal API key.
+    let full = if personal && connect {
+        HealthPlan::Day
+    } else if personal {
+        HealthPlan::Summary
+    } else {
+        HealthPlan::Skip
+    };
+    let health = match full {
+        HealthPlan::Day if !state.slept_today => HealthPlan::Day,
+        // Without Connect, the day is read in full only once both credentials work again.
+        HealthPlan::Day | HealthPlan::Summary if state.slept_today => HealthPlan::Summary,
+        _ => HealthPlan::Skip,
+    };
+    // Yesterday's last read waits for the watch's morning sync, which today's sleep proves.
+    // Without a sleep by the windows' end (no watch at night, or a late wake-up) it is read
+    // once anyway, and once more if the sleep arrives later.
+    let settle = if state.yesterday_settled || full == HealthPlan::Skip {
+        Settle::Skip
+    } else if state.slept_today
+        || (!state.yesterday_fallback_read && morning_over(now, settings, zone))
+    {
+        Settle::Now
+    } else if health == HealthPlan::Day {
+        Settle::AfterSleep
+    } else {
+        Settle::Skip
+    };
     Plan {
         activities: personal,
         strength: personal && connect,
-        // Readiness is read through Connect, so a day import needs both credentials.
-        health: if !(personal && connect) {
-            if personal && state.slept_today {
-                HealthPlan::WeightOnly
-            } else {
-                HealthPlan::Skip
-            }
-        } else if state.slept_today {
-            HealthPlan::WeightOnly
+        health,
+        yesterday: if settle == Settle::Skip {
+            HealthPlan::Skip
         } else {
-            HealthPlan::Day
+            full
         },
+        settle,
         coach: connect && coach_due,
         due_check,
     }
@@ -339,13 +404,15 @@ mod tests {
     fn plan_reads_health_until_waking_then_weight_and_coach_on_its_cadence() {
         let s = settings();
         let now = at("06:00");
-        let first = plan(now, &ProfileState::default(), &s);
+        let first = plan(now, &ProfileState::default(), &s, riyadh());
         assert_eq!(
             first,
             Plan {
                 activities: true,
                 strength: true,
                 health: HealthPlan::Day,
+                yesterday: HealthPlan::Day,
+                settle: Settle::AfterSleep,
                 coach: true,
                 due_check: false
             }
@@ -355,8 +422,8 @@ mod tests {
             last_coach_at: Some(now - Duration::minutes(30)),
             ..ProfileState::default()
         };
-        let later = plan(now, &recent, &s);
-        assert_eq!((later.health, later.coach), (HealthPlan::WeightOnly, false));
+        let later = plan(now, &recent, &s, riyadh());
+        assert_eq!((later.health, later.coach), (HealthPlan::Summary, false));
         // Stride's own calendar write and a due check both refresh Coach early.
         for state in [
             ProfileState {
@@ -368,7 +435,7 @@ mod tests {
                 ..recent.clone()
             },
         ] {
-            assert!(plan(now, &state, &s).coach);
+            assert!(plan(now, &state, &s, riyadh()).coach);
         }
         // An expired Connect session leaves only Personal API reads.
         let connect_paused = plan(
@@ -378,6 +445,7 @@ mod tests {
                 ..ProfileState::default()
             },
             &s,
+            riyadh(),
         );
         assert_eq!(
             (
@@ -393,7 +461,7 @@ mod tests {
             personal_paused: true,
             ..ProfileState::default()
         };
-        assert!(plan(now, &both, &s).is_empty());
+        assert!(plan(now, &both, &s, riyadh()).is_empty());
         assert_eq!(next_run(now, &both, &s, riyadh(), 0.0).1, Mode::Paused);
     }
 
@@ -407,8 +475,8 @@ mod tests {
         };
         let (next, _) = next_run(at("20:30"), &state, &s, riyadh(), 0.0);
         assert_eq!(next, at("21:00"));
-        assert!(plan(at("21:00"), &state, &s).due_check);
-        assert!(!plan(at("20:59"), &state, &s).due_check);
+        assert!(plan(at("21:00"), &state, &s, riyadh()).due_check);
+        assert!(!plan(at("20:59"), &state, &s, riyadh()).due_check);
     }
 
     #[test]
@@ -449,7 +517,9 @@ mod tests {
     /// Garmin requests per import, as the adapters issue them (token exchanges included).
     const ACTIVITIES: u32 = 2;
     const HEALTH_DAY: u32 = 9;
-    const WEIGHT: u32 = 2;
+    /// A second day read over the same connection, without another token exchange.
+    const ANOTHER_DAY: u32 = 8;
+    const SUMMARY: u32 = 3;
     const COACH: u32 = 4;
     /// The morning budget: 05:30 to 10:30 at 15 minutes, waking up at 07:40.
     const MORNING_BUDGET: u32 = 160;
@@ -461,30 +531,130 @@ mod tests {
         let mut state = ProfileState::default();
         let (mut ticks, mut requests) = (0, 0);
         while now < at("10:30") {
-            let planned = plan(now, &state, &s);
+            let planned = plan(now, &state, &s, riyadh());
+            // The day import at the first tick after waking records sleep_synced.
+            let wakes = planned.health == HealthPlan::Day && now >= at("07:40");
+            let settles =
+                planned.settle == Settle::Now || (planned.settle == Settle::AfterSleep && wakes);
             requests += u32::from(planned.activities) * ACTIVITIES
                 + match planned.health {
                     HealthPlan::Day => HEALTH_DAY,
-                    HealthPlan::WeightOnly => WEIGHT,
+                    HealthPlan::Summary => SUMMARY,
                     HealthPlan::Skip => 0,
                 }
+                + u32::from(settles) * ANOTHER_DAY
                 + u32::from(planned.coach) * COACH;
             if planned.coach {
                 state.last_coach_at = Some(now);
             }
-            // The day import at the first tick after waking records sleep_synced.
-            if planned.health == HealthPlan::Day && now >= at("07:40") {
-                state.slept_today = true;
-            }
+            state.slept_today |= wakes;
+            state.yesterday_settled |= settles;
             ticks += 1;
             now = next_run(now, &state, &s, riyadh(), 0.0).0;
         }
-        // Ten 15-minute ticks up to the one that sees the sleep, then hourly.
+        // Ten 15-minute ticks up to the one that sees the sleep, then hourly; yesterday is
+        // read again once, in the tick that sees the sleep.
         assert_eq!(ticks, 12);
+        assert!(state.yesterday_settled);
         assert!(requests <= MORNING_BUDGET, "{requests}");
         assert_eq!(
             requests,
-            10 * (ACTIVITIES + HEALTH_DAY) + 2 * (ACTIVITIES + WEIGHT) + 3 * COACH
+            10 * (ACTIVITIES + HEALTH_DAY) + ANOTHER_DAY + 2 * (ACTIVITIES + SUMMARY) + 3 * COACH
+        );
+    }
+
+    #[test]
+    fn yesterday_is_read_once_after_the_sleep_or_once_the_morning_is_over() {
+        let s = settings();
+        // Before waking, inside the window: only if this tick's day import finds the sleep.
+        let asleep = plan(at("06:00"), &ProfileState::default(), &s, riyadh());
+        assert_eq!(
+            (asleep.settle, asleep.yesterday),
+            (Settle::AfterSleep, HealthPlan::Day)
+        );
+        // Awake: now, with today's summary.
+        let awake = ProfileState {
+            slept_today: true,
+            ..ProfileState::default()
+        };
+        let woke = plan(at("08:00"), &awake, &s, riyadh());
+        assert_eq!(
+            (woke.health, woke.settle, woke.yesterday),
+            (HealthPlan::Summary, Settle::Now, HealthPlan::Day)
+        );
+        // No sleep record by the end of the windows (no watch at night): read it anyway, once.
+        let late = plan(at("10:30"), &ProfileState::default(), &s, riyadh());
+        assert_eq!(late.settle, Settle::Now);
+        let read_once = ProfileState {
+            yesterday_fallback_read: true,
+            ..ProfileState::default()
+        };
+        // A late wake-up: the sleep found at 11:30 still earns the final read, in that tick.
+        let waking = plan(at("11:30"), &read_once, &s, riyadh());
+        assert_eq!(
+            (waking.health, waking.settle),
+            (HealthPlan::Day, Settle::AfterSleep)
+        );
+        let woke_late = ProfileState {
+            slept_today: true,
+            ..read_once
+        };
+        assert_eq!(
+            plan(at("12:30"), &woke_late, &s, riyadh()).settle,
+            Settle::Now
+        );
+        // Once a day only.
+        let settled = ProfileState {
+            slept_today: true,
+            yesterday_settled: true,
+            ..ProfileState::default()
+        };
+        assert_eq!(
+            plan(at("14:00"), &settled, &s, riyadh()).settle,
+            Settle::Skip
+        );
+        // Without Connect, the summary alone (Personal API); without a key, nothing.
+        let summary = plan(
+            at("08:00"),
+            &ProfileState {
+                connect_paused: true,
+                ..awake.clone()
+            },
+            &s,
+            riyadh(),
+        );
+        assert_eq!(
+            (summary.health, summary.settle, summary.yesterday),
+            (HealthPlan::Summary, Settle::Now, HealthPlan::Summary)
+        );
+        let keyless = plan(
+            at("08:00"),
+            &ProfileState {
+                personal_paused: true,
+                ..awake
+            },
+            &s,
+            riyadh(),
+        );
+        assert_eq!(
+            (keyless.settle, keyless.yesterday),
+            (Settle::Skip, HealthPlan::Skip)
+        );
+        // A night tick after midnight waits for the morning, even with night polling on.
+        let nightly = SchedulerSettings {
+            night_interval_minutes: 120,
+            ..s.clone()
+        };
+        let night = plan(at("01:00"), &ProfileState::default(), &nightly, riyadh());
+        assert_eq!(night.settle, Settle::AfterSleep);
+        // Without morning windows the first tick of the day reads it.
+        let windowless = SchedulerSettings {
+            windows: vec![],
+            ..s
+        };
+        assert_eq!(
+            plan(at("05:00"), &ProfileState::default(), &windowless, riyadh()).settle,
+            Settle::Now
         );
     }
 }

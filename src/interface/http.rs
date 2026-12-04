@@ -41,6 +41,8 @@ struct AuthState {
     allowed_hosts: Vec<String>,
     blocking_gate: Arc<Semaphore>,
     scheduler_enabled: bool,
+    /// `[scheduler] timezone`: the Garmin calendar zone health events judge days in.
+    calendar_zone: chrono_tz::Tz,
 }
 
 pub(super) async fn serve(access: AccessService, settings: &Settings) -> Result<()> {
@@ -83,6 +85,7 @@ pub(super) async fn serve(access: AccessService, settings: &Settings) -> Result<
         allowed_hosts: http.allowed_hosts.clone(),
         blocking_gate,
         scheduler_enabled: settings.scheduler.enabled,
+        calendar_zone: settings.scheduler.zone()?,
     };
     let router = Router::new()
         .nest_service("/api/v1/mcp", service)
@@ -212,7 +215,7 @@ async fn authorize(State(state): State<AuthState>, mut request: Request, next: N
         Ok::<_, AccessError>(AuthenticatedHistory {
             history: HistoryService::new(Arc::new(history), state.max_page_size),
             health: HealthService::new(
-                Arc::new(SqliteHealth::attach(settings.clone())),
+                Arc::new(SqliteHealth::attach(settings.clone(), state.calendar_zone)),
                 state.health_limits,
             ),
             workouts: crate::workouts::WorkoutService::new(Arc::new(

@@ -73,8 +73,10 @@ key_lifetime_days = 30
 # Background sync in `stride serve --transport http`. Off by default; a profile also needs
 # `stride users allow-background-sync USER`. Times are local to `timezone` (IANA name) and
 # follow daylight saving. Until the day's sleep is synced, the morning windows poll often;
-# afterwards the day interval applies. Each interval varies by +/- jitter_percent and never
-# drops below min_interval_minutes; failures stretch it up to the day interval.
+# afterwards the day interval applies and each tick refreshes today's daily summary. The
+# previous day is read once more after the sleep (or the windows' end) for its final totals.
+# Each interval varies by +/- jitter_percent and never drops below min_interval_minutes;
+# failures stretch it up to the day interval.
 [scheduler]
 enabled = false
 timezone = "Asia/Riyadh"

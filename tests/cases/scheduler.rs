@@ -102,10 +102,13 @@ fn ticks_import_the_day_and_report_a_due_coach_session_once_at_its_check_time() 
     script.push(token());
     script.extend(day_script("2026-10-27"));
     script.extend(coach_week());
-    // 21:00, the Tuesday check time: activities and Coach are refreshed first.
+    // 21:00, the Tuesday check time: activities and Coach are refreshed first. The morning
+    // windows are over without a sleep record, so yesterday is read a final time too, over the
+    // same connection.
     script.extend([token(), activities("2026-10-26", "2026-10-27", json!([]))]);
     script.push(token());
     script.extend(day_script("2026-10-27"));
+    script.extend(day_script("2026-10-26"));
     script.extend(coach_week());
     // 21:30: checked already, Coach is fresh; only activities and health run.
     script.extend([token(), activities("2026-10-26", "2026-10-27", json!([]))]);
@@ -179,6 +182,7 @@ fn an_activity_of_the_same_sport_that_day_raises_no_due_event() -> Result<()> {
     script.extend([token(), activities("2026-10-26", "2026-10-27", done)]);
     script.push(token());
     script.extend(day_script("2026-10-27"));
+    script.extend(day_script("2026-10-26"));
     script.extend(coach_week());
     let garmin = Server::start(script)?;
     signed_in(&fixture, &garmin.base)?;
@@ -340,5 +344,251 @@ fn a_registry_from_before_background_sync_asks_for_users_init_and_keeps_its_user
     // The user survives; the new grant stays off until an administrator gives it.
     assert!(text.contains("\"user\":\"owner\""), "{text}");
     assert!(text.contains("\"background_sync\":false"), "{text}");
+    Ok(())
+}
+
+/// One day's whole-day script with its own step total and, optionally, the night's sleep.
+fn day_with(date: &str, steps: u32, sleep_end_ms: Option<i64>) -> Vec<Exchange> {
+    day_script(date)
+        .into_iter()
+        .map(|(method, path, status, body)| {
+            let body = if path.starts_with("/usersummary-service/") {
+                json!({"calendarDate":date,"totalSteps":steps}).to_string()
+            } else if path.starts_with("/sleep-service/")
+                && let Some(end) = sleep_end_ms
+            {
+                json!({"calendarDate":date,"sleepTimeSeconds":25200,
+                    "sleepStartTimestampGMT":end - 25_200_000,"sleepEndTimestampGMT":end})
+                .to_string()
+            } else {
+                body
+            };
+            (method, path, status, body)
+        })
+        .collect()
+}
+fn get(path: String, body: Value) -> Exchange {
+    (
+        "GET",
+        Box::leak(path.into_boxed_str()),
+        200,
+        body.to_string(),
+    )
+}
+/// A Coach import that finds no plans and an empty week.
+fn empty_coach(monday: chrono::NaiveDate) -> Vec<Exchange> {
+    let sunday = monday + chrono::Duration::days(6);
+    vec![
+        (
+            "GET",
+            PLANS,
+            200,
+            json!({"trainingPlanList":[]}).to_string(),
+        ),
+        get(
+            format!(
+                "/workout-service/schedule/workoutScheduleByPeriod?startDate={monday}&endDate={sunday}"
+            ),
+            json!([]),
+        ),
+    ]
+}
+fn daily(fixture: &Fixture, date: &str) -> Result<Value> {
+    let output = fixture
+        .command()
+        .args(["health", "show", "--date", date])
+        .output()?;
+    ensure!(output.status.success());
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn yesterdays_totals_are_read_again_after_the_sleep_and_today_refreshes_during_the_day()
+-> Result<()> {
+    use chrono::{Datelike, NaiveDate, SecondsFormat, TimeZone, Utc};
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    // Real dates in the default zone (Asia/Riyadh, UTC+3): events judge a day by the real
+    // time of its import, so a fixed calendar would make yesterday ancient history.
+    let zone = chrono_tz::Asia::Riyadh;
+    let today = Utc::now().with_timezone(&zone).date_naive();
+    let yesterday = today - chrono::Duration::days(1);
+    let (t, y, b) = (
+        today.to_string(),
+        yesterday.to_string(),
+        (yesterday - chrono::Duration::days(1)).to_string(),
+    );
+    let local = |date: NaiveDate, hour: u32, minute: u32| -> Result<String> {
+        let at = date
+            .and_hms_opt(hour, minute, 0)
+            .and_then(|time| zone.from_local_datetime(&time).single())
+            .ok_or_else(|| anyhow::anyhow!("local time"))?;
+        Ok(at
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Secs, true))
+    };
+    let monday = |date: NaiveDate| {
+        date - chrono::Duration::days(date.weekday().num_days_from_monday().into())
+    };
+    let woke_at = local(today, 7, 0)?;
+    let woke_ms = chrono::DateTime::parse_from_rfc3339(&woke_at)?.timestamp_millis();
+
+    let mut script = vec![token(), activities(&b, &y, json!([]))];
+    // Yesterday 06:00: the day so far, before an evening workout.
+    script.push(token());
+    script.extend(day_with(&y, 1200, None));
+    script.extend(empty_coach(monday(yesterday)));
+    // Today 07:30: today's import finds the night's sleep, so yesterday is read once more
+    // over the same connection and its final total replaces the morning snapshot.
+    script.extend([token(), activities(&y, &t, json!([]))]);
+    script.push(token());
+    script.extend(day_with(&t, 300, Some(woke_ms)));
+    script.extend(day_with(&y, 9400, None));
+    script.extend(empty_coach(monday(today)));
+    // Today 08:30: awake and settled; today's daily summary and weigh-ins only.
+    script.extend([token(), activities(&y, &t, json!([]))]);
+    script.extend([
+        token(),
+        get(
+            format!("/usersummary-service/usersummary/daily?calendarDate={t}"),
+            json!({"calendarDate":t,"totalSteps":2600}),
+        ),
+        get(
+            format!("/weight-service/weight/range/{t}/{t}?includeAll=true"),
+            json!({"dailyWeightSummaries":[]}),
+        ),
+    ]);
+    let garmin = Server::start(script)?;
+    signed_in(&fixture, &garmin.base)?;
+
+    tick(&fixture, &local(yesterday, 6, 0)?)?;
+    let steps_of =
+        |date: &str| -> Result<Value> {
+            Ok(daily(&fixture, date)?["datasets"]["daily"]["records"][0]["values"]["steps"]["value"]
+            .clone())
+        };
+    assert_eq!(steps_of(&y)?, json!(1200.0));
+
+    let morning = tick(&fixture, &local(today, 7, 30)?)?;
+    let health = morning["run"]["steps"]
+        .as_array()
+        .and_then(|steps| steps.iter().find(|s| s["step"] == "health"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        (&health["state"], &health["saved"]),
+        (&json!("complete"), &json!(2)),
+        "{morning}"
+    );
+    assert_eq!(morning["mode"], "day");
+    // `health show --date <yesterday>` now has the final total of the finished day.
+    assert_eq!(steps_of(&y)?, json!(9400.0));
+    assert!(daily(&fixture, &y)?["datasets"]["daily"]["refreshed_at"].is_null());
+
+    let later = tick(&fixture, &local(today, 8, 30)?)?;
+    assert_eq!(
+        steps(&later).into_iter().find(|(step, _)| step == "health"),
+        Some(("health".into(), "complete".into())),
+        "{later}"
+    );
+    garmin.finish()?;
+    let day = daily(&fixture, &t)?;
+    assert_eq!(steps_of(&t)?, json!(2600.0));
+    // The refreshed datasets say so; the rest stays as the morning's whole-day import.
+    assert!(
+        day["datasets"]["daily"]["refreshed_at"].is_string(),
+        "{day}"
+    );
+    assert!(day["datasets"]["weight"]["refreshed_at"].is_string());
+    assert!(day["datasets"]["sleep"]["refreshed_at"].is_null());
+    assert_eq!(day["datasets"]["sleep"]["status"], "available");
+
+    let journal = events(&fixture)?;
+    let of = |kind: &str| -> Vec<Value> {
+        journal
+            .iter()
+            .filter(|e| e["type"] == kind)
+            .map(|e| e["data"].clone())
+            .collect()
+    };
+    assert_eq!(of("sleep_synced"), [json!({"date":t})]);
+    // Yesterday's changed totals are news once; today's running totals are not.
+    assert_eq!(of("daily_summary_updated"), [json!({"date":y})]);
+    Ok(())
+}
+
+#[test]
+fn a_late_wake_up_still_earns_the_final_read_after_the_morning_fallback() -> Result<()> {
+    use chrono::{Datelike, NaiveDate, SecondsFormat, TimeZone, Utc};
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let zone = chrono_tz::Asia::Riyadh;
+    let today = Utc::now().with_timezone(&zone).date_naive();
+    let yesterday = today - chrono::Duration::days(1);
+    let (t, y, b) = (
+        today.to_string(),
+        yesterday.to_string(),
+        (yesterday - chrono::Duration::days(1)).to_string(),
+    );
+    let local = |date: NaiveDate, hour: u32, minute: u32| -> Result<String> {
+        let at = date
+            .and_hms_opt(hour, minute, 0)
+            .and_then(|time| zone.from_local_datetime(&time).single())
+            .ok_or_else(|| anyhow::anyhow!("local time"))?;
+        Ok(at
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Secs, true))
+    };
+    let monday = |date: NaiveDate| {
+        date - chrono::Duration::days(date.weekday().num_days_from_monday().into())
+    };
+    let woke_ms = chrono::DateTime::parse_from_rfc3339(&local(today, 11, 15)?)?.timestamp_millis();
+    let mut script = vec![token(), activities(&b, &y, json!([]))];
+    script.push(token());
+    script.extend(day_with(&y, 1200, None));
+    script.extend(empty_coach(monday(yesterday)));
+    // 10:45, the windows are over and no sleep yet: yesterday is read once as a fallback.
+    script.extend([token(), activities(&y, &t, json!([]))]);
+    script.push(token());
+    script.extend(day_with(&t, 100, None));
+    script.extend(day_with(&y, 5000, None));
+    script.extend(empty_coach(monday(today)));
+    // 11:45, the late sleep arrives: the final read follows in the same tick.
+    script.extend([token(), activities(&y, &t, json!([]))]);
+    script.push(token());
+    script.extend(day_with(&t, 400, Some(woke_ms)));
+    script.extend(day_with(&y, 9400, None));
+    // 12:30: settled; today's summary only (the Coach week is not due yet).
+    script.extend([token(), activities(&y, &t, json!([]))]);
+    script.extend([
+        token(),
+        get(
+            format!("/usersummary-service/usersummary/daily?calendarDate={t}"),
+            json!({"calendarDate":t,"totalSteps":900}),
+        ),
+        get(
+            format!("/weight-service/weight/range/{t}/{t}?includeAll=true"),
+            json!({"dailyWeightSummaries":[]}),
+        ),
+    ]);
+    let garmin = Server::start(script)?;
+    signed_in(&fixture, &garmin.base)?;
+    for (hour, minute) in [(6, 0), (10, 45), (11, 45), (12, 30)] {
+        let date = if hour == 6 { yesterday } else { today };
+        let outcome = tick(&fixture, &local(date, hour, minute)?)?;
+        assert!(outcome["last_error"].is_null(), "{outcome}");
+    }
+    garmin.finish()?;
+    let final_steps =
+        daily(&fixture, &y)?["datasets"]["daily"]["records"][0]["values"]["steps"]["value"].clone();
+    assert_eq!(final_steps, json!(9400.0));
+    let updates = events(&fixture)?
+        .into_iter()
+        .filter(|e| e["type"] == "daily_summary_updated")
+        .count();
+    assert_eq!(
+        updates, 2,
+        "the fallback and the final read each changed the totals"
+    );
     Ok(())
 }

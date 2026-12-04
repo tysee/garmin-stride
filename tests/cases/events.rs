@@ -157,6 +157,7 @@ impl HealthSource for Day {
                     metric,
                     records: records(metric),
                     sample_count: 0,
+                    refreshed_at: None,
                 },
                 samples: vec![],
             }),
@@ -169,7 +170,10 @@ fn waking_up_and_each_weigh_in_are_recorded_once_and_roll_back_with_the_day() ->
     let fixture = Fixture::new()?;
     fixture.init()?;
     let health = HealthService::new(
-        Arc::new(SqliteHealth::open(fixture.settings.database.clone())?),
+        Arc::new(SqliteHealth::open(
+            fixture.settings.database.clone(),
+            chrono_tz::Asia::Riyadh,
+        )?),
         fixture.settings.health.limits(),
     );
     let today: Date = "2026-12-02".parse()?;
@@ -285,5 +289,59 @@ fn credential_episodes_retry_and_prune_follow_their_rules() -> Result<()> {
     assert!(cli(&fixture, &["events", "prune"])?["removed"].is_u64());
     assert!(!events.exists("sleep_synced:2026-10-01")?);
     assert_eq!(events.page(0, 100, None)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn the_journal_migration_keeps_events_and_never_reuses_a_pruned_sequence_number() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let events = journal(&fixture);
+    for date in ["2026-11-30", "2026-12-01", "2026-12-02"] {
+        events.record_one(&NewEvent::sleep_synced(date, NOW))?;
+    }
+    // A schema-16 journal: the old type list, the newest event pruned, no settled_on.
+    let db = rusqlite::Connection::open(&fixture.settings.database.path)?;
+    db.execute_batch(
+        "DELETE FROM events WHERE seq = 3;
+         CREATE TABLE events_old AS SELECT * FROM events;
+         DROP TABLE events;
+         ALTER TABLE scheduler_state DROP COLUMN settled_on;
+         ALTER TABLE scheduler_state DROP COLUMN fallback_read_on;
+         PRAGMA user_version = 16;",
+    )?;
+    let schema_15 = include_str!("../../migrations/0015_events.sql");
+    let events_table = &schema_15[schema_15.find("CREATE TABLE events").context("table")?
+        ..schema_15
+            .find("CREATE TABLE garmin_credential_state")
+            .context("end")?];
+    db.execute_batch(events_table)?;
+    db.execute_batch(
+        "INSERT INTO events SELECT * FROM events_old; DROP TABLE events_old;
+         UPDATE sqlite_sequence SET seq = 3 WHERE name = 'events';",
+    )?;
+    drop(db);
+    fixture.init()?;
+    let kept = events.page(0, 100, None)?;
+    assert_eq!(
+        kept.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [1, 2],
+        "rows survive the rebuild"
+    );
+    assert!(events.record_one(&NewEvent::daily_summary_updated("2026-12-01", NOW))?);
+    let next = events.page(2, 100, None)?;
+    assert_eq!(next.len(), 1);
+    assert_eq!(
+        next[0].seq, 4,
+        "a reader past seq 3 must still see the new event"
+    );
+    let db = rusqlite::Connection::open(&fixture.settings.database.path)?;
+    let indexes: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events'
+         AND name IN ('events_pending', 'events_occurred')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(indexes, 2);
     Ok(())
 }

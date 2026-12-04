@@ -209,6 +209,9 @@ pub struct Section {
     pub metric: Metric,
     pub records: Vec<Record>,
     pub sample_count: usize,
+    /// When this dataset alone was read again after the day's full import (the day's
+    /// `synced_at`); `None` means it is as of `synced_at`.
+    pub refreshed_at: Option<String>,
 }
 /// All summaries for one atomically synchronized calendar day.
 #[derive(Clone, Debug, PartialEq)]

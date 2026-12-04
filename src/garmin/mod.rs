@@ -14,7 +14,7 @@ pub use http::{check_client, refused_credential};
 mod pacing;
 mod personal;
 pub use doctor::{CertificateVariable, NetworkReport, Probe, ProbeOutcome, diagnose};
-pub use health::{GarminHealth, GarminWeight};
+pub use health::{GarminHealth, GarminSummary};
 pub use personal::PersonalApi;
 
 mod connect;

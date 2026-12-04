@@ -40,7 +40,13 @@ missing is skipped.
 Each tick imports the profile's last two days of activities, then:
 
 - **Health:** until the day's sleep is synced (you woke up), each tick reads the whole
-  day. After that, it reads only weigh-ins, which is one request.
+  day. After that, it reads the daily summary (steps, calories, intensity minutes,
+  stress and the other daily totals) and weigh-ins, which is two requests; these
+  datasets show `refreshed_at`.
+- **Yesterday, once a day:** the whole previous day is read once more after the watch's
+  morning sync, so `stride health show --date <yesterday>` has the finished day's
+  totals instead of the snapshot taken that morning. See
+  [Keep daily totals fresh](#keep-daily-totals-fresh).
 - **Strength sets:** read only after a new strength activity arrives.
 - **Coach:** the current Monday–Sunday week is re-read every `coach_interval_minutes`,
   and also after Stride itself moved, placed or removed a session.
@@ -66,7 +72,36 @@ follow daylight saving.
 Each interval varies by ±`jitter_percent` (10%) and is never shorter than
 `min_interval_minutes` (5). A tick never sleeps past the start of a morning window.
 With the defaults that is a tick every 15 minutes from 05:30 until you wake up, then
-one an hour until 23:00. After waking, most ticks make only two or three Garmin requests.
+one an hour until 23:00. After waking, most ticks make five Garmin requests: two for
+activities and three for the daily summary and weigh-ins.
+
+### Keep daily totals fresh
+
+A watch uploads to Garmin when it syncs with the phone, so the steps of an evening
+workout can reach Garmin only the next morning. Stride therefore reads each day twice
+more after its morning import:
+
+- **During the day,** every tick after waking reads today's daily summary and
+  weigh-ins again: with the defaults, once an hour until the night starts. Activities
+  and the summary are read in the same tick, so a new activity and the totals come from
+  the same watch upload; no separate activity trigger is needed. For anything fresher,
+  an assistant calls `sync_health_v1` for today on the user's request.
+- **Once the day is over,** the next morning's first tick that sees the night's sleep
+  (`sleep_synced`) reads the whole previous day again, over the same connection as
+  today's import. The night's sleep proves the watch has uploaded since midnight. If no
+  sleep has arrived when the morning windows close (10:30 by default), or at the first
+  tick of the day if there are no windows, the previous day is read once anyway; a sleep
+  that arrives later (a late wake-up) still brings the final read. So the previous day
+  is read at most twice, and a failed read is retried on the next tick. With both
+  credentials the read fetches the whole day, even one Stride never stored. Without a
+  working Connect login, only that day's daily summary and weigh-ins are read again,
+  and only if the day was stored.
+
+The final read costs eight requests once a day (sixteen when the fallback ran first),
+and the summary refresh three per tick. Older days are not read again: a range that went
+stale is refreshed with `stride sync` or `stride health sync`. Heart rate, Body Battery,
+SpO2 and HRV samples of today are not refreshed during the day; they come in full with
+the final read.
 
 When Garmin refuses a credential, Stride records one `garmin_session_expired` event
 and stops using that credential. It tries again once you sign in again or save a new
@@ -100,12 +135,16 @@ tool. One fact is one event: re-importing the same data records nothing new.
 | `activity_created` | A newly stored activity that started at most 48 hours before the import | UTC start date | `garmin_id`, `sport` |
 | `sleep_synced` | The day's sleep arrived with an end time, meaning you woke up | Garmin calendar date | `date` |
 | `weight_recorded` | A weigh-in with a time not seen before that day | Garmin calendar date | `date`, `observed_at` |
+| `daily_summary_updated` | Yesterday's stored daily totals changed when they were read again, usually by the morning's final read | Garmin calendar date | `date` |
 | `coach_schedule_changed` | A Coach week re-import found a changed schedule, or Stride moved, placed or removed a session | Window start | `window_start`, `window_end`, `origin` (`garmin` or `stride`) |
 | `workout_due_no_activity` | At the day's check time, a Coach session of the day has no activity of its sport | Session date | `schedule_id`, `date`, `workout_id` |
 | `garmin_session_expired` | Garmin refused a credential (once per episode) | — | `kind` (`connect_session` or `personal_key`) |
 
 Health days older than yesterday and first imports of long periods stay quiet, so a
-backfill does not flood the journal.
+backfill does not flood the journal. `daily_summary_updated` compares the daily totals
+with the stored ones, so the first import of a day records nothing and a refresh that
+only changes the watch's sync time does not count. "Yesterday" is the day before the
+import in `[scheduler] timezone`; today's totals change all day and are never reported.
 
 ### Due workouts
 
@@ -295,6 +334,7 @@ quickly and do slow work afterwards; any non-retryable answer closes the event a
 ### Stop polling
 
 A receiver that used to ask Stride for changes every 15 minutes can drop that loop
-once the webhook works. It can react to `sleep_synced`, `activity_created` or
-`workout_due_no_activity` and then read the details through MCP. The explicit
+once the webhook works. It can react to `sleep_synced`, `activity_created`,
+`daily_summary_updated` or `workout_due_no_activity` and then read the details through
+MCP. The explicit
 `sync_*` tools stay available for imports on request.

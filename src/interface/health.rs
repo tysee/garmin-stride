@@ -50,7 +50,10 @@ pub(super) enum HealthCommand {
 }
 pub(super) fn service(settings: &Settings) -> Result<HealthService> {
     Ok(HealthService::new(
-        Arc::new(SqliteHealth::open(settings.database.clone())?),
+        Arc::new(SqliteHealth::open(
+            settings.database.clone(),
+            settings.scheduler.zone()?,
+        )?),
         settings.health.limits(),
     ))
 }
@@ -179,6 +182,9 @@ fn render_day(day: &Value, human: &mut String) -> Result<()> {
             dataset["status"].as_str().context("status")?,
             dataset["sample_count"]
         )?;
+        if let Some(at) = dataset["refreshed_at"].as_str() {
+            writeln!(human, "    Refreshed: {at}")?;
+        }
         for record in dataset["records"].as_array().context("records")? {
             if let Some(time) = record["observed_at"].as_str() {
                 writeln!(human, "    At {time}")?;

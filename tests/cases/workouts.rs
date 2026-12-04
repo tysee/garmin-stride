@@ -520,7 +520,7 @@ fn library_migration_preserves_existing_history_health_and_legacy_journal() -> R
     fixture.init()?;
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        16
+        17
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM activities", [], |r| r

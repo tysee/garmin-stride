@@ -574,7 +574,7 @@ fn benchmark_migration_preserves_existing_workout_drafts() -> Result<()> {
     f.init()?;
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        16
+        17
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM workout_drafts", [], |r| r

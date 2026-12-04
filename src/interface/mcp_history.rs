@@ -172,7 +172,7 @@ impl HistoryMcp {
         })
     }
     #[tool(
-        description = "Read this profile's event journal in ascending seq order after after_seq: activity_created, sleep_synced, weight_recorded, coach_schedule_changed, workout_due_no_activity and garmin_session_expired. Payloads hold only types, dates and Garmin IDs; read the matching tool for values. Pass next_after_seq to continue; more=false means caught up. Events are kept 30 days. Read-only; delivery shows webhook state, not whether a model has seen the event.",
+        description = "Read this profile's event journal in ascending seq order after after_seq: activity_created, sleep_synced, weight_recorded, daily_summary_updated (yesterday's daily totals changed), coach_schedule_changed, workout_due_no_activity and garmin_session_expired. Payloads hold only types, dates and Garmin IDs; read the matching tool for values. Pass next_after_seq to continue; more=false means caught up. Events are kept 30 days. Read-only; delivery shows webhook state, not whether a model has seen the event.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

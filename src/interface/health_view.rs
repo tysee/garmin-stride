@@ -92,8 +92,13 @@ pub(super) fn day_line(section: &Section) -> String {
 
 /// Everything saved for one dataset on one day.
 pub(super) fn day(section: &Section, date: Date, synced_at: &str) -> String {
+    let refreshed = section
+        .refreshed_at
+        .as_deref()
+        .map(|at| format!("Refreshed: {at}\n"))
+        .unwrap_or_default();
     let mut text = format!(
-        "{} | {date}\nSynced: {synced_at}\nSource: {}\n",
+        "{} | {date}\nSynced: {synced_at}\n{refreshed}Source: {}\n",
         name(section.metric),
         source(section.metric)
     );
@@ -221,18 +226,21 @@ mod tests {
                 ]),
             }],
             sample_count: 0,
+            refreshed_at: None,
         };
         assert_eq!(day_line(&section), "score: 85 | duration: 7h 30m");
         let empty = Section {
             metric: Metric::Hrv,
             records: vec![],
             sample_count: 0,
+            refreshed_at: None,
         };
         assert_eq!(day_line(&empty), "No data");
         let sampled = Section {
             metric: Metric::HeartRate,
             records: vec![],
             sample_count: 2,
+            refreshed_at: None,
         };
         assert_eq!(day_line(&sampled), "2 samples");
     }

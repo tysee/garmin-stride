@@ -8,22 +8,26 @@ use super::{
 };
 use crate::{config::DatabaseSettings, history::SqliteHistory};
 use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::time::Duration;
 
-/// SQLite adapter using the exact profile path selected by CLI or HTTP auth.
+/// SQLite adapter using the exact profile path selected by CLI or HTTP auth. `zone` is the
+/// configured Garmin calendar zone: events decide in it which day has already ended.
 pub struct SqliteHealth {
     settings: DatabaseSettings,
+    zone: Tz,
 }
 impl SqliteHealth {
     /// Require an already migrated, private profile database.
-    pub fn open(settings: DatabaseSettings) -> Result<Self> {
+    pub fn open(settings: DatabaseSettings, zone: Tz) -> Result<Self> {
         SqliteHistory::open(settings.clone())?;
-        Ok(Self::attach(settings))
+        Ok(Self::attach(settings, zone))
     }
     /// Bind to a profile database that the caller already validated with `SqliteHistory::open`.
-    pub fn attach(settings: DatabaseSettings) -> Self {
-        Self { settings }
+    pub fn attach(settings: DatabaseSettings, zone: Tz) -> Self {
+        Self { settings, zone }
     }
     fn connection(&self, write: bool) -> Result<Connection> {
         crate::private_fs::database(&self.settings.path, false)?;
@@ -160,10 +164,23 @@ impl SqliteHealth {
         })
     }
 }
-/// Waking up (sleep with an end time) and weigh-in timestamps; nothing else leaves the day.
+/// Waking up (sleep with an end time), weigh-in timestamps and a digest of the daily totals;
+/// nothing else leaves the day. The digest covers values only: the device's last sync time
+/// (`observed_at`) and Stride's own read time do not count as a change.
 fn signals(day: &HealthDay) -> crate::events::DaySignals {
     let section = |metric: Metric| day.sections.iter().find(|s| s.metric == metric);
+    let daily = section(Metric::Daily)
+        .filter(|s| !s.records.is_empty())
+        .map(|s| {
+            let values: Vec<_> = s.records.iter().map(|r| &r.values).collect();
+            let digest =
+                ring::digest::digest(&ring::digest::SHA256, format!("{values:?}").as_bytes());
+            let mut bytes = [0u8; 32];
+            bytes.copy_from_slice(digest.as_ref());
+            bytes
+        });
     crate::events::DaySignals {
+        daily,
         woke_up: section(Metric::Sleep)
             .is_some_and(|s| s.records.iter().any(|r| r.values.contains_key("end_time"))),
         weigh_ins: section(Metric::Weight)
@@ -204,11 +221,15 @@ impl HealthRepository for SqliteHealth {
         connection
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| storage(e.into()))?;
-        Ok(Box::new(Write { connection }))
+        Ok(Box::new(Write {
+            connection,
+            zone: self.zone,
+        }))
     }
 }
 struct Write {
     connection: Connection,
+    zone: Tz,
 }
 impl Write {
     fn save(&mut self, day: &HealthDay, samples: &[(Metric, Vec<Sample>)]) -> Result<()> {
@@ -249,9 +270,15 @@ impl Write {
             })
             .transpose()?;
         let date = day.date.to_string();
+        let today = DateTime::parse_from_rfc3339(at)
+            .context("health sync time must be an RFC 3339 instant")?
+            .with_timezone(&Utc)
+            .with_timezone(&self.zone)
+            .date_naive();
         for event in crate::events::health_day_events(
             &date,
             at,
+            today,
             previous.as_ref().map(signals).as_ref(),
             &signals(day),
         ) {

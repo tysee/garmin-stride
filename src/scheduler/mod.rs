@@ -8,5 +8,7 @@ mod sqlite;
 
 pub use due::{DueSession, check_at, due_without_activity, sport_family};
 
-pub use policy::{HealthPlan, Mode, Plan, ProfileState, local_date, local_instant, next_run, plan};
+pub use policy::{
+    HealthPlan, Mode, Plan, ProfileState, Settle, local_date, local_instant, next_run, plan,
+};
 pub use sqlite::{SchedulerState, SqliteScheduler};

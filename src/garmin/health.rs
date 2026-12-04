@@ -5,7 +5,7 @@ use super::{ConnectApi, PersonalApi, health_decode};
 use crate::{
     config::{GarminAuthSettings, GarminSettings, HealthSettings, Settings},
     health::{
-        Dataset, Date, DayImport, HealthError, HealthSource, Limits, Metric, Section, WeightSource,
+        Dataset, Date, DayImport, HealthError, HealthSource, Limits, Metric, Section, SectionSource,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -46,39 +46,7 @@ impl GarminHealth {
         })
     }
     fn read(&self, date: Date, metric: Metric) -> Result<Value> {
-        let d = date.to_string();
-        let (path, query) = match metric {
-            Metric::Daily => (
-                "/usersummary-service/usersummary/daily".into(),
-                vec![("calendarDate", d)],
-            ),
-            Metric::Sleep => ("/sleep-service/sleep/dailySleep".into(), vec![("date", d)]),
-            Metric::Hrv => (format!("/hrv-service/hrv/{d}"), vec![]),
-            Metric::HeartRate => (
-                "/wellness-service/wellness/dailyHeartRate".into(),
-                vec![("date", d)],
-            ),
-            Metric::BodyBattery => (
-                "/wellness-service/wellness/bodyBattery/reports/daily".into(),
-                vec![
-                    ("startDate", d.clone()),
-                    ("endDate", d),
-                    ("chunks", self.body_battery_chunks.to_string()),
-                ],
-            ),
-            Metric::Spo2 => (
-                format!("/wellness-service/wellness/daily/spo2acclimation/{d}"),
-                vec![],
-            ),
-            Metric::Weight => (
-                format!("/weight-service/weight/range/{d}/{d}"),
-                vec![("includeAll", "true".into())],
-            ),
-            Metric::TrainingReadiness => (
-                format!("/metrics-service/metrics/trainingreadiness/{d}"),
-                vec![],
-            ),
-        };
+        let (path, query) = endpoint(date, metric, self.body_battery_chunks);
         let http = if metric == Metric::TrainingReadiness {
             &self.connect.http
         } else {
@@ -119,12 +87,13 @@ impl HealthSource for GarminHealth {
             .map_err(|e| HealthError::Upstream(format!("{e:#}")))
     }
 }
-/// Weigh-ins on their own, through the Personal API only.
-pub struct GarminWeight {
+/// Summary-only datasets read on their own through the Personal API (daily summary, sleep,
+/// weigh-ins), one request each after the key exchange; readiness needs Connect.
+pub struct GarminSummary {
     personal: PersonalApi,
     limits: Limits,
 }
-impl GarminWeight {
+impl GarminSummary {
     pub fn connect(garmin: &GarminSettings, key: &str, limits: Limits) -> Result<Self> {
         Ok(Self {
             personal: PersonalApi::connect(garmin, key)?,
@@ -132,22 +101,77 @@ impl GarminWeight {
         })
     }
 }
-impl WeightSource for GarminWeight {
-    fn weight(&self, date: Date) -> Result<Section, HealthError> {
-        let d = date.to_string();
-        let read = || -> Result<Section> {
-            let data = self.personal.http.request(
-                Method::GET,
-                &format!("/weight-service/weight/range/{d}/{d}"),
-                &[("includeAll", "true".into())],
-                None,
-            )?;
-            let payload: Value = serde_json::from_slice(&data)
-                .map_err(|_| anyhow::anyhow!("invalid health JSON"))?;
-            let (section, _) = health_decode::decode(date, Metric::Weight, payload, self.limits)
-                .with_context(|| format!("validating weight for {date}"))?;
-            Ok(section)
-        };
-        read().map_err(|e| HealthError::Upstream(format!("{e:#}")))
+impl SectionSource for GarminSummary {
+    fn section(&self, date: Date, metric: Metric) -> Result<Section, HealthError> {
+        read_section(&self.personal, self.limits, date, metric)
+    }
+}
+/// A tick that reads a whole day reads the summaries over the same connection.
+impl SectionSource for GarminHealth {
+    fn section(&self, date: Date, metric: Metric) -> Result<Section, HealthError> {
+        read_section(&self.personal, self.limits, date, metric)
+    }
+}
+fn read_section(
+    personal: &PersonalApi,
+    limits: Limits,
+    date: Date,
+    metric: Metric,
+) -> Result<Section, HealthError> {
+    let read = || -> Result<Section> {
+        ensure!(
+            !metric.has_samples() && metric.source() == "garmin_personal_api",
+            "{} cannot be read on its own",
+            metric.as_str()
+        );
+        let (path, query) = endpoint(date, metric, 0);
+        let data = personal.http.request(Method::GET, &path, &query, None)?;
+        let payload: Value =
+            serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("invalid health JSON"))?;
+        let (section, _) = health_decode::decode(date, metric, payload, limits)
+            .with_context(|| format!("validating {} for {date}", metric.as_str()))?;
+        Ok(section)
+    };
+    read().map_err(|e| HealthError::Upstream(format!("{e:#}")))
+}
+
+/// The path and query of one dataset's daily read; every dataset has exactly one.
+fn endpoint(
+    date: Date,
+    metric: Metric,
+    body_battery_chunks: usize,
+) -> (String, Vec<(&'static str, String)>) {
+    let d = date.to_string();
+    match metric {
+        Metric::Daily => (
+            "/usersummary-service/usersummary/daily".into(),
+            vec![("calendarDate", d)],
+        ),
+        Metric::Sleep => ("/sleep-service/sleep/dailySleep".into(), vec![("date", d)]),
+        Metric::Hrv => (format!("/hrv-service/hrv/{d}"), vec![]),
+        Metric::HeartRate => (
+            "/wellness-service/wellness/dailyHeartRate".into(),
+            vec![("date", d)],
+        ),
+        Metric::BodyBattery => (
+            "/wellness-service/wellness/bodyBattery/reports/daily".into(),
+            vec![
+                ("startDate", d.clone()),
+                ("endDate", d),
+                ("chunks", body_battery_chunks.to_string()),
+            ],
+        ),
+        Metric::Spo2 => (
+            format!("/wellness-service/wellness/daily/spo2acclimation/{d}"),
+            vec![],
+        ),
+        Metric::Weight => (
+            format!("/weight-service/weight/range/{d}/{d}"),
+            vec![("includeAll", "true".into())],
+        ),
+        Metric::TrainingReadiness => (
+            format!("/metrics-service/metrics/trainingreadiness/{d}"),
+            vec![],
+        ),
     }
 }

@@ -43,7 +43,10 @@ tools through mise. Do not install tools or dependencies without authorization.
   no other change, the candidate loads and builds the client, then replaces the file atomically.
 - `src/health/`: pure metric/date types and bounded sync/read services; SQLite and
   document adapters. Eight datasets commit atomically per day, failed days retain
-  previous snapshots. MCP reads local data and explicit granted sync tools refresh it; all health reads share the
+  previous snapshots. A summary refresh re-reads sample-free Personal API datasets of a
+  stored day (daily summary, weigh-ins) and marks them `refreshed_at`, keeping the rest
+  and `synced_at`; a day never stored is not refreshed. MCP reads local data and explicit
+  granted sync tools refresh it; all health reads share the
   authenticated profile used for activities. Readiness requires native Connect auth.
   Garmin's explicit empty sleep DTO (`id` and `calendarDate` null, no observation
   fields populated) is `no_data`; device flags, `sleepNeed`/`nextSleepNeed` recommendations
@@ -62,12 +65,18 @@ tools through mise. Do not install tools or dependencies without authorization.
 - `src/events/`: the transactional outbox. Facts are recorded in the same SQLite
   transaction as the data that produced them (`events` table, one row per `dedupe_key`,
   kept 30 days): `activity_created` (started within 48 h of the import), `sleep_synced`,
-  `weight_recorded`, `coach_schedule_changed`, `workout_due_no_activity`,
+  `weight_recorded`, `daily_summary_updated` (the stored daily totals of the day before the
+  import's date in `[scheduler] timezone` changed; compared by a digest of the values, never
+  against a first import), `coach_schedule_changed`, `workout_due_no_activity`,
   `garmin_session_expired` (once per credential episode). Payloads are the `EventData`
   whitelist of types, dates and Garmin IDs only: never names, weights, heart rate or sleep
   values. `get_events_v1` and `stride events list|retry|prune` read and manage it.
 - `src/scheduler/`: pure background-sync policy (`policy.rs`: what a tick imports and when
-  the next runs, in the configured IANA zone via `chrono-tz`, DST-aware), the due-workout
+  the next runs, in the configured IANA zone via `chrono-tz`, DST-aware; after waking each
+  tick refreshes today's daily summary and weigh-ins, and the whole previous day is read
+  again over the same connection once the night's `sleep_synced` exists (`settled_on`); when
+  the morning windows close first, one fallback read (`fallback_read_on`) still leaves the
+  final read to a later sleep), the due-workout
   rules (`due.rs`) and the per-profile state table. `src/interface/scheduler.rs` composes
   ticks from the full-sync step adapters (`sync_runs.trigger = 'scheduler'`, never resumable
   as a manual run). Background sync runs only in `serve --transport http`, only with

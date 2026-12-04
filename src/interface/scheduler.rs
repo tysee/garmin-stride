@@ -1,20 +1,21 @@
 //! src/interface/scheduler.rs composes background synchronization: one tick imports what the
 //! policy plans through the full-sync step adapters (journaled with trigger `scheduler`),
-//! pauses a credential Garmin refused until its file changes, runs the due-workout check and
-//! stores the next tick. The HTTP server runs ticks for granted profiles on one OS thread that
-//! shares the Garmin slot; `stride scheduler` shows the state and runs a tick by hand.
+//! pauses a credential Garmin refused until its file changes, reads yesterday's health a final
+//! time once a day, runs the due-workout check and stores the next tick. The HTTP server runs
+//! ticks for granted profiles on one OS thread that shares the Garmin slot; `stride scheduler`
+//! shows the state and runs a tick by hand.
 
 use super::{full_sync, network_gate::NetworkGate, output::Output};
 use crate::{
     access::{AccessService, User},
     config::Settings,
     events::{CredentialKind, EventType, NewEvent, SqliteEvents},
-    garmin::{GarminWeight, refused_credential},
-    health::Date,
+    garmin::{GarminHealth, GarminSummary, refused_credential},
+    health::{Date, HealthError, Metric, Section, SectionSource},
     history::{ActivityQuery, SqliteHistory},
     scheduler::{
-        DueSession, HealthPlan, Mode, ProfileState, SchedulerState, SqliteScheduler, check_at,
-        due_without_activity, local_date, next_run, plan,
+        DueSession, HealthPlan, Mode, ProfileState, SchedulerState, Settle, SqliteScheduler,
+        check_at, due_without_activity, local_date, next_run, plan,
     },
     secrets::Secrets,
     sync::{
@@ -31,6 +32,7 @@ use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use clap::Subcommand;
 use serde_json::json;
 use std::{
+    cell::{Cell, OnceCell},
     ops::ControlFlow,
     path::Path,
     sync::{
@@ -150,11 +152,100 @@ impl StepSource for TickStrength<'_> {
     }
 }
 
-/// The whole day until waking up, then weigh-ins only (the whole day if it was never stored).
+/// The datasets a summary refresh reads: they change during the day and need no Connect.
+const SUMMARY: [Metric; 2] = [Metric::Daily, Metric::Weight];
+
+/// One Garmin connection for a tick's health reads, opened on first use: a whole-day client
+/// when either day is read in full (it also serves summaries), else a Personal API client.
+struct LazyGarmin<'a> {
+    settings: &'a Settings,
+    secrets: &'a Secrets,
+    full: bool,
+    cell: OnceCell<Result<LazyClient, String>>,
+}
+enum LazyClient {
+    Day(Box<GarminHealth>),
+    Summary(Box<GarminSummary>),
+}
+impl LazyGarmin<'_> {
+    fn client(&self) -> Result<&LazyClient> {
+        let opened = self.cell.get_or_init(|| {
+            let key = self.secrets.require(KEY).map_err(|e| format!("{e:#}"))?;
+            let limits = self.settings.health.limits();
+            if self.full {
+                GarminHealth::connect(self.settings, key, limits)
+                    .map(|client| LazyClient::Day(Box::new(client)))
+            } else {
+                GarminSummary::connect(&self.settings.garmin, key, limits)
+                    .map(|client| LazyClient::Summary(Box::new(client)))
+            }
+            .map_err(|e| format!("{e:#}"))
+        });
+        opened.as_ref().map_err(|e| anyhow::anyhow!("{e}"))
+    }
+    fn day(&self) -> Result<&GarminHealth> {
+        match self.client()? {
+            LazyClient::Day(client) => Ok(client),
+            LazyClient::Summary(_) => anyhow::bail!("a whole-day read was not planned"),
+        }
+    }
+}
+impl SectionSource for LazyGarmin<'_> {
+    fn section(&self, date: Date, metric: Metric) -> Result<Section, HealthError> {
+        match self
+            .client()
+            .map_err(|e| HealthError::Upstream(format!("{e:#}")))?
+        {
+            LazyClient::Day(client) => client.section(date, metric),
+            LazyClient::Summary(client) => client.section(date, metric),
+        }
+    }
+}
+
+/// Today's health: the whole day until waking up, then the daily summary and weigh-ins (the
+/// whole day if it was never stored). Then, once a day, yesterday's final read: after this
+/// tick's import of today found the night's sleep, or as the policy says.
 struct TickHealth<'a> {
     settings: &'a Settings,
     secrets: &'a Secrets,
-    weight_only: bool,
+    events: &'a SqliteEvents,
+    today: HealthPlan,
+    yesterday: HealthPlan,
+    settle: Settle,
+    /// Set when yesterday's final read ran in this tick.
+    settled: &'a Cell<bool>,
+}
+impl TickHealth<'_> {
+    fn read(
+        &self,
+        garmin: &LazyGarmin<'_>,
+        date: Date,
+        plan: HealthPlan,
+        whole_if_missing: bool,
+    ) -> Result<usize> {
+        let service = super::health::service(self.settings)?;
+        let clock = || stamp(Utc::now());
+        match plan {
+            HealthPlan::Skip => Ok(0),
+            HealthPlan::Day => {
+                service.sync_day(garmin.day()?, date, clock)?;
+                Ok(1)
+            }
+            HealthPlan::Summary => match service.refresh_sections(garmin, date, &SUMMARY, clock)? {
+                Some(_) => Ok(1),
+                None if whole_if_missing => full_sync::Health {
+                    settings: self.settings,
+                    secrets: self.secrets,
+                }
+                .import(Window {
+                    start: date,
+                    end: date,
+                }),
+                // Only a stored day is refreshed; a past day never stored is a backfill.
+                None => Ok(0),
+            },
+        }
+    }
 }
 impl StepSource for TickHealth<'_> {
     fn step(&self) -> Step {
@@ -165,32 +256,31 @@ impl StepSource for TickHealth<'_> {
     }
     fn unavailable(&self) -> Option<String> {
         full_sync::missing_key(self.secrets).or_else(|| {
-            (!self.weight_only)
+            (self.today == HealthPlan::Day || self.yesterday == HealthPlan::Day)
                 .then(|| full_sync::missing_login(self.settings))
                 .flatten()
         })
     }
     fn import(&self, window: Window) -> Result<usize> {
-        if self.weight_only {
-            let source = GarminWeight::connect(
-                &self.settings.garmin,
-                self.secrets.require(KEY)?,
-                self.settings.health.limits(),
-            )?;
-            let refreshed = super::health::service(self.settings)?.refresh_weight(
-                &source,
-                window.start,
-                || stamp(Utc::now()),
-            )?;
-            if refreshed.is_some() {
-                return Ok(1);
-            }
-        }
-        full_sync::Health {
+        let garmin = LazyGarmin {
             settings: self.settings,
             secrets: self.secrets,
+            full: self.today == HealthPlan::Day || self.yesterday == HealthPlan::Day,
+            cell: OnceCell::new(),
+        };
+        let today = window.start;
+        let mut saved = self.read(&garmin, today, self.today, true)?;
+        let settle = match self.settle {
+            Settle::Skip => false,
+            Settle::Now => true,
+            Settle::AfterSleep => self.events.exists(&format!("sleep_synced:{today}"))?,
+        };
+        if settle {
+            let yesterday = today.back(1).context("date before the calendar")?;
+            saved += self.read(&garmin, yesterday, self.yesterday, false)?;
+            self.settled.set(true);
         }
-        .import(window)
+        Ok(saved)
     }
 }
 
@@ -270,8 +360,12 @@ pub(super) fn tick(
             .into_iter()
             .collect()
     };
+    let yesterday = today - Duration::days(1);
     let mut state = ProfileState {
         slept_today: events.exists(&format!("sleep_synced:{today}"))?,
+        yesterday_settled: previous.settled_on.as_deref() == Some(yesterday.to_string().as_str()),
+        yesterday_fallback_read: previous.fallback_read_on.as_deref()
+            == Some(yesterday.to_string().as_str()),
         failures: previous.failures,
         last_coach_at: previous.last_coach_at.as_deref().and_then(parse),
         coach_changed: match &previous.last_coach_at {
@@ -282,8 +376,9 @@ pub(super) fn tick(
         personal_paused: paused(CredentialKind::PersonalKey)?,
         due_checks,
     };
-    let planned = plan(now, &state, &settings.scheduler);
+    let planned = plan(now, &state, &settings.scheduler, zone);
     let after_seq = last_seq(&events)?;
+    let settled = Cell::new(false);
     let _ = refused_credential();
     let report = if planned.is_empty() {
         None
@@ -297,7 +392,11 @@ pub(super) fn tick(
         let health = TickHealth {
             settings,
             secrets,
-            weight_only: planned.health == HealthPlan::WeightOnly,
+            events: &events,
+            today: planned.health,
+            yesterday: planned.yesterday,
+            settle: planned.settle,
+            settled: &settled,
         };
         let coach = TickCoach(full_sync::Coach { settings });
         let mut sources: Vec<&dyn StepSource> = Vec::new();
@@ -307,7 +406,7 @@ pub(super) fn tick(
         if planned.strength {
             sources.push(&strength);
         }
-        if planned.health != HealthPlan::Skip {
+        if planned.health != HealthPlan::Skip || planned.settle != Settle::Skip {
             sources.push(&health);
         }
         if planned.coach {
@@ -343,9 +442,11 @@ pub(super) fn tick(
             if completed(Step::Activities) || completed(Step::Health) {
                 events.credential_ok(CredentialKind::PersonalKey, &at)?;
             }
+            let whole_day = planned.health == HealthPlan::Day
+                || (planned.yesterday == HealthPlan::Day && settled.get());
             if completed(Step::Coach)
                 || completed(Step::Strength)
-                || (completed(Step::Health) && planned.health == HealthPlan::Day)
+                || (completed(Step::Health) && whole_day)
             {
                 events.credential_ok(CredentialKind::ConnectSession, &at)?;
             }
@@ -401,6 +502,18 @@ pub(super) fn tick(
     } else {
         next_run(now, &state, &settings.scheduler, zone, jitter())
     };
+    // Only a read made after today's sleep was synced is final; an earlier one is a fallback.
+    let (mut settled_on, mut fallback_read_on) = (
+        previous.settled_on.clone(),
+        previous.fallback_read_on.clone(),
+    );
+    if completed(Step::Health) && settled.get() {
+        if state.slept_today {
+            settled_on = Some(yesterday.to_string());
+        } else {
+            fallback_read_on = Some(yesterday.to_string());
+        }
+    }
     let saved = SchedulerState {
         last_tick_at: Some(at),
         next_tick_at: Some(stamp(next)),
@@ -409,6 +522,8 @@ pub(super) fn tick(
         failures: state.failures,
         last_coach_at,
         due_checked_on,
+        settled_on,
+        fallback_read_on,
     };
     store.save(&saved)?;
     events.prune(now)?;
