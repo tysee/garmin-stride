@@ -241,6 +241,14 @@ tools through mise. Do not install tools or dependencies without authorization.
 - Report measured memory separately from estimates. A successful container test
   does not prove operation on the physical target device.
 
+## Cloud runs
+
+- A scheduled Claude Code routine may work in this repository in a cloud session.
+  It opens pull requests only and never merges, tags, releases or deploys; the
+  maintainer reviews and merges. Any MCP server it uses comes from the routine's
+  own configuration, never from this repository. Report which checks above could
+  not run in the cloud session.
+
 ## Production access and supervision
 
 - Administrator-managed opaque keys are the HTTP auth contract; OAuth login/discovery
