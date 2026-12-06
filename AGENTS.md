@@ -241,6 +241,21 @@ tools through mise. Do not install tools or dependencies without authorization.
 - Report measured memory separately from estimates. A successful container test
   does not prove operation on the physical target device.
 
+## Releases and versions
+
+- release-please owns releases (`.github/workflows/release-please.yml`,
+  `release-please-config.json`, `.release-please-manifest.json`). It keeps one release pull
+  request open on `main`, which bumps `Cargo.toml`, the `garmin-stride` entry of
+  `Cargo.lock`, `CHANGELOG.md` and the manifest; merging it creates the `vX.Y.Z` tag and
+  GitHub release, and the same run builds and publishes them once.
+- Tags, releases, crate versions, the manifest and `CHANGELOG.md` are never changed by
+  hand, and no change bumps the version itself.
+- Pull request titles are Conventional Commit headers (`.github/workflows/pr-title.yml`):
+  `feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `test:`, `build:`, `ci:`, `chore:` or
+  `revert:`, with an optional scope and `!` for a breaking change (`feat!:`, `fix!:`).
+  Pull requests are squash merged, so the title is the commit release-please reads.
+- Only the maintainer merges pull requests, the release pull request included.
+
 ## Cloud runs
 
 - A scheduled Claude Code routine may work in this repository in a cloud session.
@@ -266,9 +281,11 @@ tools through mise. Do not install tools or dependencies without authorization.
   payloads: only application tracing targets are enabled, including at debug/trace.
 - `deploy/package.sh <arch>` builds `dist/stride-linux-<arch>.tar.gz` for aarch64 and
   x86_64 from the Containerfile, with Caddy pins in `deploy/release.conf`.
-  `.github/workflows/release.yml` runs the same scripts on native runners for `v*` tags
-  only (the tag must sit on `main` and equal the crate version) and attaches both
-  archives to the GitHub release; there is no manual or branch build. The runtime
+  `.github/workflows/release.yml` runs the same scripts on native runners for one release
+  tag (the tag must sit on `main`, equal the crate version and already have a GitHub
+  release) and uploads both archives to that release; it runs only when
+  `release-please.yml` calls it once for the release it just created, or by hand for an
+  existing release, and never on a tag push or a branch. The runtime
   image each archive's executable came from (`STRIDE_IMAGE_TAG`) is pushed to
   `ghcr.io/tysee/garmin-stride` as `<tag>-<arch>` and, once the release exists,
   joined into the multi-arch `<tag>` image whose digest the run summary prints;

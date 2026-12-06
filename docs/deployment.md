@@ -28,20 +28,25 @@ mise run installer:package aarch64       # dist/stride-linux-aarch64.tar.gz + .s
 
 Pass `x86_64` instead of `aarch64` for an x86_64 host; that build needs an x86_64
 build host or Rosetta, since `rustc` crashes under QEMU emulation on Apple Silicon,
-so use the release workflow there. Pushing a `v<version>` tag on a `main` commit,
-matching the version in `Cargo.toml`, runs
-[the release workflow](../.github/workflows/release.yml), which packages both
-architectures with these scripts on native GitHub runners and attaches the archives
-to the GitHub release, so other systems download a finished archive instead of
-building:
+so use the release workflow there. Releases are made by
+[release-please](../.github/workflows/release-please.yml): its release pull request
+bumps the version in `Cargo.toml`, and merging it on `main` creates the `v<version>`
+tag and GitHub release and runs [the release workflow](../.github/workflows/release.yml)
+once, which packages both architectures with these scripts on native GitHub runners
+and uploads the archives to that release, so other systems download a finished
+archive instead of building:
 
 ```
 https://github.com/tysee/garmin-stride/releases/download/v<version>/stride-linux-<arch>.tar.gz
 https://github.com/tysee/garmin-stride/releases/latest/download/stride-linux-<arch>.tar.gz
 ```
 
-Each archive has a `.sha256` file beside it. Tags on other branches and tags that
-do not match the crate version stop the workflow before any build.
+Each archive has a `.sha256` file beside it. The release appears as soon as the tag
+is created and its archives follow when both builds finish, so until then
+`releases/latest/download` has no archives to serve. Pushing a tag by hand runs nothing. The
+release workflow can be started by hand for the tag of an existing release, for
+example after a failed run; a tag off `main`, a tag that does not match the crate
+version and a tag without a release stop it before any build.
 
 The same release publishes the container image the archives' executables were
 taken from, for Linux ARM64 and x86_64:
