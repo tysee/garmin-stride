@@ -55,7 +55,8 @@ The workflow's run summary prints its digest; pin `@sha256:<digest>` in
 deployments rather than the tag. `latest` is a moving tag for deployments that
 should pick up each new release without an edit: once `v<version>` is published,
 the workflow points `latest` at the same multi-arch digest, but only when that tag
-is the repository's latest GitHub release, so an older tag never moves it back.
+is the repository's latest GitHub release (the one `releases/latest/download`
+serves), so a prerelease or a re-run of an older release never moves it.
 Tagging `latest` is best effort. If it fails, `v<version>` and the release stay
 published, the run still succeeds with a warning, and `latest` keeps its previous
 image until the next release. The image serves authenticated MCP over HTTP

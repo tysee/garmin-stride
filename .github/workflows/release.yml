@@ -114,8 +114,8 @@ jobs:
           echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
           echo "Image: $IMAGE:$TAG@$(cat digest)" | tee -a "$GITHUB_STEP_SUMMARY"
       # Best effort: the release and its <tag> image are already published and nothing here
-      # removes them. latest only follows the repository's latest GitHub release, so a tag that
-      # is not the newest release (or a re-run of an older one) never moves it backwards.
+      # removes them. latest only follows the repository's latest GitHub release (the one
+      # releases/latest/download serves), so a prerelease or a re-run of an older release never moves it.
       - name: Also tag the release image as latest
         id: latest
         continue-on-error: true
