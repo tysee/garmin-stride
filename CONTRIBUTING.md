@@ -41,7 +41,12 @@ Open pull requests against `main`. Before opening one:
    Runtime changes also need a CLI/MCP process check and a Podman smoke test.
 4. Never commit `.env`, local config, SQLite files, tokens or real Garmin data.
 
-Commit messages use `<type>: <description>` with the types `feat`, `fix`,
-`refactor`, `docs`, `test`, `chore`, `perf` and `ci`.
+Pull request titles use Conventional Commits, `<type>[(scope)][!]: <description>`,
+with the types `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`,
+`chore` and `revert`; a check enforces it. Pull requests are squash merged, so the
+title becomes the commit on `main`, and release-please derives the next version and
+changelog from it: `feat` is a minor release, `fix` and `perf` a patch, and `!` (for
+example `feat!:`) a breaking change. Versions, tags and `CHANGELOG.md` are changed only
+by the release pull request, which the maintainer merges.
 
 Contributions are licensed under the project's [MIT License](LICENSE).
