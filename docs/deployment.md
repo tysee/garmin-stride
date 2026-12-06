@@ -48,10 +48,17 @@ taken from, for Linux ARM64 and x86_64:
 
 ```
 ghcr.io/tysee/garmin-stride:v<version>
+ghcr.io/tysee/garmin-stride:latest
 ```
 
 The workflow's run summary prints its digest; pin `@sha256:<digest>` in
-deployments rather than the tag. The image serves authenticated MCP over HTTP
+deployments rather than the tag. `latest` is a moving tag for deployments that
+should pick up each new release without an edit: once `v<version>` is published,
+the workflow points `latest` at the same multi-arch digest, but only when that tag
+is the repository's latest GitHub release, so an older tag never moves it back.
+Tagging `latest` is best effort. If it fails, `v<version>` and the release stay
+published, the run still succeeds with a warning, and `latest` keeps its previous
+image until the next release. The image serves authenticated MCP over HTTP
 on port 8080 as a non-root user and keeps its state in the `/data` volume, as
 described in [Podman development](#podman-development).
 
