@@ -272,7 +272,9 @@ tools through mise. Do not install tools or dependencies without authorization.
   image each archive's executable came from (`STRIDE_IMAGE_TAG`) is pushed to
   `ghcr.io/tysee/garmin-stride` as `<tag>-<arch>` and, once the release exists,
   joined into the multi-arch `<tag>` image whose digest the run summary prints;
-  there is no `latest` tag, deployments pin the digest. The x86_64
+  when `<tag>` is the latest GitHub release the same digest is also tagged `latest`
+  (best effort: a failure there warns and never fails or undoes the `<tag>` publish).
+  Pinned deployments use the digest; `latest` is the moving tag. The x86_64
   archive is the same installer for Debian/Ubuntu servers; it is not a device validation.
 - `deploy/` contains Linux systemd and HTTPS proxy configuration. Native MCP binds
   loopback; public access requires HTTPS ingress and a firewall excluding port 8080.

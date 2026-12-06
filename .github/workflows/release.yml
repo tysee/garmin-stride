@@ -4,7 +4,9 @@
 # equal the crate version; nothing else triggers a build.
 # The runtime image each archive's executable came from is pushed to ghcr.io/tysee/garmin-stride
 # as <tag>-<arch>; after the release is created, both are joined into the multi-arch <tag> image,
-# whose digest is written to the run summary for deployments that pin it.
+# whose digest is written to the run summary for deployments that pin it. When <tag> is the
+# repository's latest GitHub release, the same digest is then also tagged latest; that step is
+# best effort, so its failure leaves the release and the <tag> image published and the run green.
 name: Release
 
 on:
@@ -99,6 +101,7 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       - name: Join both architecture images under the release tag
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
@@ -108,4 +111,31 @@ jobs:
           podman manifest add "$IMAGE:$TAG" "docker://$IMAGE:$TAG-aarch64"
           podman manifest add "$IMAGE:$TAG" "docker://$IMAGE:$TAG-x86_64"
           podman manifest push --all --digestfile digest "$IMAGE:$TAG" "docker://$IMAGE:$TAG"
+          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
           echo "Image: $IMAGE:$TAG@$(cat digest)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Best effort: the release and its <tag> image are already published and nothing here
+      # removes them. latest only follows the repository's latest GitHub release (the one
+      # releases/latest/download serves), so a prerelease or a re-run of an older release never moves it.
+      - name: Also tag the release image as latest
+        id: latest
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          DIGEST: ${{ steps.tag.outputs.digest }}
+        run: |
+          latest_release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest_release" != "$TAG" ]]; then
+            echo "Latest: unchanged, $TAG is not the latest release ($latest_release)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          printf '%s' "$GH_TOKEN" | skopeo login ghcr.io -u "$ACTOR" --password-stdin
+          skopeo copy --all --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:latest"
+          published="sha256:$(skopeo inspect --raw "docker://$IMAGE:latest" | sha256sum | cut -d ' ' -f 1)"
+          [[ "$published" == "$DIGEST" ]] || { echo "latest resolves to $published, expected $DIGEST" >&2; exit 1; }
+          echo "Latest: $IMAGE:latest@$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Report a failed latest tag
+        if: steps.latest.outcome == 'failure'
+        run: |
+          echo "::warning::$IMAGE:$TAG is published, but tagging it latest failed; latest may still point at an earlier release"
+          echo "Latest: not updated, the step failed; $IMAGE:$TAG is published" >> "$GITHUB_STEP_SUMMARY"
