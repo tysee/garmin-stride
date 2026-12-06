@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "intake": {
+      "type": "http",
+      "url": "${INTAKE_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${INTAKE_MCP_TOKEN}"
+      }
+    }
+  }
+}

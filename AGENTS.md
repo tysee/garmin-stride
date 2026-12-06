@@ -245,9 +245,12 @@ tools through mise. Do not install tools or dependencies without authorization.
 
 - A scheduled Claude Code routine may work in this repository in a cloud session.
   It opens pull requests only and never merges, tags, releases or deploys; the
-  maintainer reviews and merges. Any MCP server it uses comes from the routine's
-  own configuration, never from this repository. Report which checks above could
-  not run in the cloud session.
+  maintainer reviews and merges. Report which checks above could not run in the
+  cloud session.
+- `.mcp.json` declares one HTTP MCP server, `intake`, whose URL and bearer token
+  come from the run's environment (`INTAKE_MCP_URL`, `INTAKE_MCP_TOKEN`);
+  `.claude/settings.json` only enables it. Sessions without those variables do not
+  start it. Never commit its URL or token.
 
 ## Production access and supervision
 
