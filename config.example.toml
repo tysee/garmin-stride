@@ -88,6 +88,9 @@ night_to = "05:00"
 min_interval_minutes = 5
 jitter_percent = 10
 coach_interval_minutes = 120
+# Extra ticks at fixed local times every day (e.g. before an evening review), also at
+# night. A time missed while the server was down runs as soon as it is back.
+extra_ticks = []
 
 [[scheduler.windows]]
 from = "05:30"

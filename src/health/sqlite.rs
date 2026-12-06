@@ -4,7 +4,7 @@
 
 use super::{
     Date, HealthDay, HealthError, HealthRepository, HealthSummary, HealthWrite, Metric,
-    MetricCoverage, Sample, SamplePage, document::DayDocument,
+    MetricCoverage, NightSleep, Sample, SamplePage, document::DayDocument,
 };
 use crate::{config::DatabaseSettings, history::SqliteHistory};
 use anyhow::{Context, Result, ensure};
@@ -164,8 +164,8 @@ impl SqliteHealth {
         })
     }
 }
-/// Waking up (sleep with an end time), weigh-in timestamps and a digest of the daily totals;
-/// nothing else leaves the day. The digest covers values only: the device's last sync time
+/// Waking up (a final sleep with an end time), weigh-in timestamps and a digest of the daily
+/// totals; nothing else leaves the day. The digest covers values only: the device's last sync time
 /// (`observed_at`) and Stride's own read time do not count as a change.
 fn signals(day: &HealthDay) -> crate::events::DaySignals {
     let section = |metric: Metric| day.sections.iter().find(|s| s.metric == metric);
@@ -181,8 +181,8 @@ fn signals(day: &HealthDay) -> crate::events::DaySignals {
         });
     crate::events::DaySignals {
         daily,
-        woke_up: section(Metric::Sleep)
-            .is_some_and(|s| s.records.iter().any(|r| r.values.contains_key("end_time"))),
+        // A tentative window (part of the night synced) is not waking up yet.
+        woke_up: day.night_sleep() == NightSleep::Final,
         weigh_ins: section(Metric::Weight)
             .map(|s| {
                 s.records

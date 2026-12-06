@@ -63,17 +63,32 @@ follow daylight saving.
 
 | Situation | Next tick | `mode` |
 | --- | --- | --- |
-| Inside a morning window (05:30–10:30) before the day's sleep is synced | `interval_minutes` of the window (15) | `window` |
+| Inside a morning window (05:30–10:30) before the day's sleep is synced | `interval_minutes` of the window (15), also if the window opens before the night ends | `window` |
 | Daytime, or the window after waking | `day_interval_minutes` (60) | `day` |
 | Between `night_from` and `night_to` (23:00–05:00) | `night_interval_minutes`; `0` sleeps until the night ends | `night` or `night_off` |
 | After failed ticks | Doubles each time, up to the day interval | `backoff` |
 | Garmin refused both credentials | Only local checks run | `paused_credentials` |
 
 Each interval varies by ±`jitter_percent` (10%) and is never shorter than
-`min_interval_minutes` (5). A tick never sleeps past the start of a morning window.
+`min_interval_minutes` (5). A tick never sleeps past the start of a morning window,
+nor past one of the `extra_ticks` (local times such as `["21:30"]`, for an evening
+review; at night and in backoff too).
 With the defaults that is a tick every 15 minutes from 05:30 until you wake up, then
 one an hour until 23:00. After waking, most ticks make five Garmin requests: two for
 activities and three for the daily summary and weigh-ins.
+
+The day's sleep counts as synced once Garmin's sleep window is final. A watch that
+uploads while you are still asleep can leave a tentative window (Garmin's
+`sleepWindowConfirmationType` such as `ENHANCED_TENTATIVE`; the stored sleep record says
+`confirmation: tentative`). That keeps the morning window's ticks going and records no
+`sleep_synced`. When the final window arrives, the next tick records it. A night that is
+still tentative when the morning windows close counts as it is.
+
+The next tick's time is stored in the profile database, and the server compares it
+with the wall clock at least once a minute. A restarted, or restored, server keeps the
+timetable and runs a tick it missed as soon as it is back. Every tick logs
+`background tick started` (its due time, how late it is, and the extra tick it stands
+for) and `background tick finished` (mode, next tick, error code) at `info`.
 
 ### Keep daily totals fresh
 

@@ -65,6 +65,11 @@ valid. A 0.7.x binary cannot open a schema-17 database. Days before yesterday th
 stale under 0.7.x stay as they are; refresh them once with
 `stride health sync --start ... --end ...`.
 
+**0.8.x to 0.9.0:** no schema change; replace the binary and restart the server. Sleep
+records stored before 0.9.0 carry no `confirmation` and count as final. An external
+loop or timer that ran `stride scheduler tick` at fixed times can give way to
+`[scheduler] extra_ticks`; a config that sets it no longer loads in 0.8.x.
+
 <details>
 <summary>Upgrading an older development install</summary>
 
@@ -146,6 +151,7 @@ webhooks](background-and-webhooks.md) explains what they do and how to turn them
 | `scheduler.enabled` | `false` | Run background ticks in `serve --transport http`; each profile also needs `stride users allow-background-sync USER` |
 | `scheduler.timezone` | `Asia/Riyadh` | IANA zone for every local time below; daylight saving is followed. Also the zone in which `daily_summary_updated` decides which day is yesterday |
 | `scheduler.windows` | 05:30–10:30 every 15 min | Up to 8 morning windows polled often until the day's sleep is synced; yesterday's final read waits for the sleep, with one fallback read at their end |
+| `scheduler.extra_ticks` | none | Up to 24 local times (`"HH:MM"`) of extra ticks every day, at night and in backoff too; one missed while the server was down runs when it is back |
 | `scheduler.day_interval_minutes` | `60` | Interval outside windows and after waking; also how often today's daily summary is refreshed |
 | `scheduler.night_from`, `night_to`, `night_interval_minutes` | 23:00, 05:00, `0` | Night spacing; `0` sleeps until the night ends |
 | `scheduler.min_interval_minutes`, `jitter_percent` | `5`, `10` | Floor and random spread of every interval |

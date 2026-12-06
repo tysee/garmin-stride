@@ -36,6 +36,15 @@ pub(super) fn decode(
                         );
                     }
                 }
+                if let Some(confirmation) = sleep_confirmation(&payload) {
+                    record.values.insert(
+                        "confirmation".into(),
+                        Measurement {
+                            value: Value::Text(confirmation.into()),
+                            unit: None,
+                        },
+                    );
+                }
             }
             (records, vec![])
         }
@@ -126,6 +135,25 @@ fn empty_sleep_observation(payload: &Json) -> bool {
                     }
             })
         })
+}
+/// Whether Garmin may still change the sleep window: `tentative` while only part of the night
+/// was synced (types such as `ENHANCED_TENTATIVE`, `AUTO_TENTATIVE`, or an explicitly
+/// unconfirmed window without a type), `final` for any other type or a confirmed window.
+/// None when Garmin says neither, as older devices do: such a sleep counts as final.
+fn sleep_confirmation(payload: &Json) -> Option<&'static str> {
+    let kind = payload
+        .get("sleepWindowConfirmationType")
+        .and_then(Json::as_str)
+        .map(str::to_ascii_uppercase);
+    let confirmed = payload.get("sleepWindowConfirmed").and_then(Json::as_bool);
+    match (kind.as_deref(), confirmed) {
+        (Some(kind), _) if kind.contains("TENTATIVE") || kind.contains("UNCONFIRMED") => {
+            Some(crate::health::SLEEP_TENTATIVE)
+        }
+        (Some(_), _) | (None, Some(true)) => Some("final"),
+        (None, Some(false)) => Some(crate::health::SLEEP_TENTATIVE),
+        (None, None) => None,
+    }
 }
 fn check_date(payload: &Json, key: &str, date: Date) -> Result<()> {
     ensure!(payload.is_object(), "expected health object");

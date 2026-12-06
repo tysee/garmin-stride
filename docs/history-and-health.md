@@ -136,7 +136,7 @@ If newer data is needed, explicitly request an import. Agent imports require the
 | Activity details | Heart rate, zone times, calories, Training Effect, training load, linked workout | Personal API or Connect session |
 | Daily summary | Steps, floors, calories, intensity minutes, stress, hydration, respiration | Personal API |
 | Heart rate | Resting, minimum, maximum, samples | Personal API |
-| Sleep | Duration, stages, awakenings, score, quality | Personal API |
+| Sleep | Duration, stages, awakenings, score, quality, start and end, `confirmation` (`tentative` while Garmin may still change the window, `final`) | Personal API |
 | HRV | Overnight summary, baseline, status, samples | Personal API |
 | Body Battery | Summary, charge and drain, interval minimum/maximum samples | Personal API |
 | SpO₂ | Summary and samples | Personal API |

@@ -132,7 +132,7 @@ fn in_night(settings: &SchedulerSettings, time: NaiveTime) -> bool {
 
 /// Whether the morning windows of `now`'s local day are over: yesterday is read for the last
 /// time then even without a sleep record (a night without the watch). No windows: at once.
-fn morning_over(now: DateTime<Utc>, settings: &SchedulerSettings, zone: Tz) -> bool {
+pub fn morning_over(now: DateTime<Utc>, settings: &SchedulerSettings, zone: Tz) -> bool {
     let time = now.with_timezone(&zone).time();
     settings
         .windows
@@ -140,6 +140,16 @@ fn morning_over(now: DateTime<Utc>, settings: &SchedulerSettings, zone: Tz) -> b
         .map(|w| w.to.0)
         .max()
         .is_none_or(|end| time >= end)
+}
+
+/// The configured extra tick a tick due at `due` stands for, if any (for the log).
+pub fn extra_tick(due: DateTime<Utc>, settings: &SchedulerSettings, zone: Tz) -> Option<NaiveTime> {
+    let date = local_date(zone, due);
+    settings
+        .extra_ticks
+        .iter()
+        .map(|t| t.0)
+        .find(|time| local_instant(zone, date, *time) == Some(due))
 }
 
 /// The imports a tick at `now` performs.
@@ -239,8 +249,9 @@ pub fn next_run(
     let spread = base as f64 * f64::from(settings.jitter_percent) / 100.0 * jitter.clamp(-1.0, 1.0);
     let seconds = (base + spread.round() as i64).max(floor);
     let mut next = now + Duration::seconds(seconds);
-    // Night off: the first tick after the night is its end.
-    if settings.night_interval_minutes == 0 {
+    // Night off: the first tick after the night is its end; a morning window that opens
+    // before the night ends keeps its own ticks.
+    if settings.night_interval_minutes == 0 && mode != Mode::Window {
         let at = |date: NaiveDate| local_instant(zone, date, settings.night_to.0);
         let probe = next.with_timezone(&zone);
         if in_night(settings, probe.time()) {
@@ -268,6 +279,17 @@ pub fn next_run(
                 if mode == Mode::NightOff {
                     mode = Mode::Window;
                 }
+            }
+        }
+    }
+    // Extra ticks run at their own local times, whatever the mode.
+    for date in [today, today + Duration::days(1)] {
+        for time in &settings.extra_ticks {
+            if let Some(at) = local_instant(zone, date, time.0)
+                && at > now
+                && at < next
+            {
+                next = at;
             }
         }
     }
@@ -386,6 +408,68 @@ mod tests {
                 "{time} {state:?}"
             );
         }
+    }
+
+    #[test]
+    fn extra_ticks_run_at_their_local_times_even_at_night_and_in_backoff() {
+        let hm = |h, m| LocalTime(NaiveTime::from_hms_opt(h, m, 0).unwrap_or_default());
+        let s = SchedulerSettings {
+            extra_ticks: vec![hm(21, 30), hm(2, 0)],
+            ..settings()
+        };
+        let awake = ProfileState {
+            slept_today: true,
+            ..ProfileState::default()
+        };
+        // A day tick at 21:00 waits only until the evening tick.
+        let (next, mode) = next_run(at("21:00"), &awake, &s, riyadh(), 0.0);
+        assert_eq!((next, mode), (at("21:30"), Mode::Day));
+        // With the night off, a 02:00 tick still runs; the next morning's ticks follow it.
+        let (night, mode) = next_run(at("22:30"), &awake, &s, riyadh(), 0.0);
+        let two = at("02:00") + Duration::days(1);
+        assert_eq!((night, mode), (two, Mode::Day));
+        let (after, mode) = next_run(two, &ProfileState::default(), &s, riyadh(), 0.0);
+        assert_eq!(
+            (after, mode),
+            (at("05:00") + Duration::days(1), Mode::NightOff)
+        );
+        // Backoff never waits past an extra tick either.
+        let failing = ProfileState {
+            failures: 3,
+            slept_today: true,
+            ..ProfileState::default()
+        };
+        assert_eq!(
+            next_run(at("21:20"), &failing, &s, riyadh(), 0.0).0,
+            at("21:30")
+        );
+        // The log names the extra tick a due time stands for.
+        assert_eq!(extra_tick(at("21:30"), &s, riyadh()), Some(hm(21, 30).0));
+        assert_eq!(extra_tick(at("21:31"), &s, riyadh()), None);
+    }
+
+    #[test]
+    fn a_morning_window_that_opens_during_the_night_keeps_its_ticks() {
+        let s = SchedulerSettings {
+            night_to: LocalTime(NaiveTime::from_hms_opt(7, 0, 0).unwrap_or_default()),
+            ..settings()
+        };
+        // 05:30 is inside the night (until 07:00), yet the window ticks every 15 minutes
+        // instead of jumping to the night's end.
+        let (next, mode) = next_run(at("05:30"), &ProfileState::default(), &s, riyadh(), 0.0);
+        assert_eq!((next, mode), (at("05:45"), Mode::Window));
+        // Before the window, the night still sleeps until the window opens.
+        let (start, _) = next_run(at("01:00"), &ProfileState::default(), &s, riyadh(), 0.0);
+        assert_eq!(start, at("05:30"));
+        // After waking, the rest of the night is off again.
+        let awake = ProfileState {
+            slept_today: true,
+            ..ProfileState::default()
+        };
+        assert_eq!(
+            next_run(at("05:30"), &awake, &s, riyadh(), 0.0).0,
+            at("07:00")
+        );
     }
 
     #[test]

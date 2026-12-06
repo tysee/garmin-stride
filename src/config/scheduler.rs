@@ -1,6 +1,7 @@
 //! src/config/scheduler.rs defines the optional background-sync schedule: an IANA time zone,
 //! local morning windows, day and night intervals, jitter, the Coach cadence and the
-//! per-weekday time at which a scheduled Coach session without an activity is reported.
+//! per-weekday time at which a scheduled Coach session without an activity is reported, and
+//! optional extra ticks at fixed local times.
 //! Every field has a default, so configurations written before the scheduler keep loading.
 
 use anyhow::{Context, Result, ensure};
@@ -27,6 +28,10 @@ pub struct SchedulerSettings {
     /// How often the current Coach week is re-imported.
     pub coach_interval_minutes: u32,
     pub windows: Vec<WindowSettings>,
+    /// Local times of extra ticks every day, e.g. an evening review: the next tick never
+    /// waits past one, even at night or in backoff. A time missed while the server was down
+    /// runs at once when it is back.
+    pub extra_ticks: Vec<LocalTime>,
     pub due: DueSettings,
 }
 impl Default for SchedulerSettings {
@@ -46,6 +51,7 @@ impl Default for SchedulerSettings {
                 to: LocalTime::hm(10, 30),
                 interval_minutes: 15,
             }],
+            extra_ticks: Vec::new(),
             due: DueSettings::default(),
         }
     }
@@ -162,6 +168,17 @@ impl SchedulerSettings {
         ensure!(
             self.windows.len() <= 8,
             "scheduler.windows allows at most 8 entries"
+        );
+        ensure!(
+            self.extra_ticks.len() <= 24,
+            "scheduler.extra_ticks allows at most 24 times"
+        );
+        let mut times = self.extra_ticks.clone();
+        times.sort();
+        times.dedup();
+        ensure!(
+            times.len() == self.extra_ticks.len(),
+            "scheduler.extra_ticks must not repeat a time"
         );
         for window in &self.windows {
             ensure!(

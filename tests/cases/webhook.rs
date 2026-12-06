@@ -495,6 +495,15 @@ fn configs_without_the_new_sections_load_and_typos_in_them_are_refused() -> Resu
     assert!(!settings.scheduler.enabled && !settings.webhook.enabled);
     assert_eq!(settings.scheduler.timezone, "Asia/Riyadh");
     assert!(settings.webhook.url.is_none());
+    assert!(settings.scheduler.extra_ticks.is_empty());
+    std::fs::write(
+        &fixture.config,
+        format!("{old}\n[scheduler]\nextra_ticks = [\"21:30\", \"06:15\"]\n"),
+    )?;
+    let extra = garmin_stride::config::Settings::load(&fixture.config)?
+        .scheduler
+        .extra_ticks;
+    assert_eq!(extra.len(), 2);
     for (section, mistake) in [
         ("webhook", "enable = true"),
         ("webhook", "secret = \"never-here\""),
@@ -503,6 +512,8 @@ fn configs_without_the_new_sections_load_and_typos_in_them_are_refused() -> Resu
         ("webhook", "url = \"http://receiver.example/hook\""),
         ("scheduler", "timezone = \"Riyadh\""),
         ("scheduler", "day_interval = 60"),
+        ("scheduler", "extra_ticks = [\"21:30\", \"21:30\"]"),
+        ("scheduler", "extra_ticks = [\"9pm\"]"),
     ] {
         std::fs::write(&fixture.config, format!("{old}\n[{section}]\n{mistake}\n"))?;
         assert!(

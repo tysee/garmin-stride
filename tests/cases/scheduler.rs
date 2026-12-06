@@ -592,3 +592,107 @@ fn a_late_wake_up_still_earns_the_final_read_after_the_morning_fallback() -> Res
     );
     Ok(())
 }
+
+/// One day's whole-day script whose night Garmin still calls tentative or already final.
+fn day_slept(date: &str, steps: u32, end_ms: i64, confirmation: &str) -> Vec<Exchange> {
+    day_with(date, steps, None)
+        .into_iter()
+        .map(|(method, path, status, body)| {
+            let body = if path.starts_with("/sleep-service/") {
+                json!({"calendarDate":date,"sleepTimeSeconds":18000,
+                    "sleepStartTimestampGMT":end_ms - 18_000_000,"sleepEndTimestampGMT":end_ms,
+                    "sleepWindowConfirmed":confirmation.ends_with("FINAL"),
+                    "sleepWindowConfirmationType":confirmation})
+                .to_string()
+            } else {
+                body
+            };
+            (method, path, status, body)
+        })
+        .collect()
+}
+
+/// A partly synced night: the watch uploaded while the user was still asleep, and Garmin
+/// returned a tentative sleep window. The morning window keeps its 15-minute ticks until the
+/// final sleep arrives; a night that stays tentative counts once the windows are over.
+#[test]
+fn a_partly_synced_night_keeps_the_morning_window_until_the_sleep_is_final() -> Result<()> {
+    use chrono::{Datelike, NaiveDate, SecondsFormat, TimeZone, Utc};
+    let zone = chrono_tz::Asia::Riyadh;
+    let today = Utc::now().with_timezone(&zone).date_naive();
+    let yesterday = today - chrono::Duration::days(1);
+    let (t, y) = (today.to_string(), yesterday.to_string());
+    let local = |hour: u32, minute: u32| -> Result<String> {
+        let at = today
+            .and_hms_opt(hour, minute, 0)
+            .and_then(|time| zone.from_local_datetime(&time).single())
+            .ok_or_else(|| anyhow::anyhow!("local time"))?;
+        Ok(at
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Secs, true))
+    };
+    let ms = |at: &str| -> Result<i64> {
+        Ok(chrono::DateTime::parse_from_rfc3339(at)?.timestamp_millis())
+    };
+    let monday = |date: NaiveDate| {
+        date - chrono::Duration::days(date.weekday().num_days_from_monday().into())
+    };
+    let sleep_synced = |fixture: &Fixture| -> Result<Vec<Value>> {
+        Ok(events(fixture)?
+            .into_iter()
+            .filter(|e| e["type"] == "sleep_synced")
+            .map(|e| e["data"].clone())
+            .collect())
+    };
+    // Synced at 06:50 while still asleep; up at 07:40.
+    let (partial_end, woke) = (ms(&local(6, 50)?)?, ms(&local(7, 40)?)?);
+
+    // The night becomes final: the tick after waking sees it and ends the window.
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let mut script = vec![token(), activities(&y, &t, json!([]))];
+    script.push(token());
+    script.extend(day_slept(&t, 300, partial_end, "ENHANCED_TENTATIVE"));
+    script.extend(empty_coach(monday(today)));
+    script.extend([token(), activities(&y, &t, json!([]))]);
+    script.push(token());
+    script.extend(day_slept(&t, 500, woke, "ENHANCED_CONFIRMED_FINAL"));
+    script.extend(day_with(&y, 9400, None));
+    let garmin = Server::start(script)?;
+    signed_in(&fixture, &garmin.base)?;
+    let partial = tick(&fixture, &local(7, 0)?)?;
+    assert_eq!(partial["mode"], "window", "{partial}");
+    assert_eq!(
+        partial["next_tick_at"],
+        json!(local(7, 15)?.replace('Z', ".000Z"))
+    );
+    assert!(sleep_synced(&fixture)?.is_empty());
+    let after = tick(&fixture, &local(8, 0)?)?;
+    assert_eq!(after["mode"], "day", "{after}");
+    assert!(after["last_error"].is_null(), "{after}");
+    garmin.finish()?;
+    assert_eq!(sleep_synced(&fixture)?, [json!({"date":t})]);
+    let sleep = daily(&fixture, &t)?["datasets"]["sleep"]["records"][0]["values"].clone();
+    assert_eq!(sleep["confirmation"]["value"], "final", "{sleep}");
+
+    // The night stays tentative: once the windows are over it is the night there is.
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let mut script = vec![token(), activities(&y, &t, json!([]))];
+    script.push(token());
+    script.extend(day_slept(&t, 300, partial_end, "AUTO_TENTATIVE"));
+    script.extend(empty_coach(monday(today)));
+    script.extend([token(), activities(&y, &t, json!([]))]);
+    script.push(token());
+    script.extend(day_slept(&t, 2000, partial_end, "AUTO_TENTATIVE"));
+    script.extend(day_with(&y, 9400, None));
+    script.extend(empty_coach(monday(today)));
+    let garmin = Server::start(script)?;
+    signed_in(&fixture, &garmin.base)?;
+    assert_eq!(tick(&fixture, &local(7, 0)?)?["mode"], "window");
+    let late = tick(&fixture, &local(10, 45)?)?;
+    assert_eq!(late["mode"], "day", "{late}");
+    garmin.finish()?;
+    assert_eq!(sleep_synced(&fixture)?, [json!({"date":t})]);
+    Ok(())
+}

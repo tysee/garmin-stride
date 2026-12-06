@@ -48,6 +48,20 @@ pub fn observe(observer: Option<WaitObserver>) -> Result<()> {
     with_state(|state| state.observer = observer)
 }
 
+/// More waiting requests than one process ever queues for a host.
+const MAX_QUEUED: u32 = 16;
+
+/// When a request may start: the reserved slot, or now if that has passed. A slot further
+/// ahead than any real queue means the monotonic clock jumped back (a restored process or
+/// machine); waiting for it could take days, so it starts over from now.
+fn slot(reserved: Instant, now: Instant, interval: Duration) -> Instant {
+    if reserved > now + interval * MAX_QUEUED {
+        now
+    } else {
+        reserved.max(now)
+    }
+}
+
 /// Reserve the next request slot for this host and sleep until it starts.
 pub(super) fn before_request(host: &str, configured: Duration) -> Result<()> {
     let now = Instant::now();
@@ -57,7 +71,7 @@ pub(super) fn before_request(host: &str, configured: Duration) -> Result<()> {
             next: now,
         });
         entry.interval = entry.interval.max(configured);
-        let start = entry.next.max(now);
+        let start = slot(entry.next, now, entry.interval);
         entry.next = start + entry.interval;
         start
     })?;
@@ -93,7 +107,7 @@ pub(super) fn wait(pause: &RateWait) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{before_request, slow_down, with_state};
+    use super::{before_request, slot, slow_down, with_state};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -113,5 +127,14 @@ mod tests {
         let capped = with_state(|state| state.hosts.get(host).map(|h| h.interval))?;
         assert_eq!(capped, Some(interval * 8));
         Ok(())
+    }
+
+    #[test]
+    fn a_slot_left_far_ahead_by_a_clock_jump_is_not_waited_for() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(1);
+        assert_eq!(slot(now, now, interval), now);
+        assert_eq!(slot(now + interval * 3, now, interval), now + interval * 3);
+        assert_eq!(slot(now + Duration::from_secs(86_400), now, interval), now);
     }
 }

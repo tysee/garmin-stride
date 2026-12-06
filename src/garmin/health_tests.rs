@@ -278,3 +278,50 @@ fn empty_sleep_dto_with_planning_blocks_is_no_data() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn a_sleep_window_garmin_may_still_change_is_marked_tentative() -> Result<()> {
+    let date = "2026-11-28".parse()?;
+    let night = json!({"calendarDate":"2026-11-28","sleepTimeSeconds":18000,
+        "sleepStartTimestampGMT":1795000000000i64,"sleepEndTimestampGMT":1795018000000i64});
+    let confirmation = |fields: serde_json::Value| -> Result<Option<Value>> {
+        let mut payload = night.clone();
+        if let (Some(target), Some(extra)) = (payload.as_object_mut(), fields.as_object()) {
+            target.extend(extra.clone());
+        }
+        let (section, _) = decode(date, Metric::Sleep, payload, limits())?;
+        Ok(section.records[0]
+            .values
+            .get("confirmation")
+            .map(|m| m.value.clone()))
+    };
+    let text = |s: &str| Some(Value::Text(s.into()));
+    for (fields, expected) in [
+        (
+            json!({"sleepWindowConfirmationType":"ENHANCED_TENTATIVE","sleepWindowConfirmed":false}),
+            text("tentative"),
+        ),
+        (
+            json!({"sleepWindowConfirmationType":"auto_tentative"}),
+            text("tentative"),
+        ),
+        (
+            json!({"sleepWindowConfirmationType":"UNCONFIRMED"}),
+            text("tentative"),
+        ),
+        (json!({"sleepWindowConfirmed":false}), text("tentative")),
+        (
+            json!({"sleepWindowConfirmationType":"ENHANCED_CONFIRMED_FINAL","sleepWindowConfirmed":true}),
+            text("final"),
+        ),
+        (
+            json!({"sleepWindowConfirmationType":"MANUAL","sleepWindowConfirmed":false}),
+            text("final"),
+        ),
+        (json!({"sleepWindowConfirmed":true}), text("final")),
+        // Older devices say neither: the sleep counts as final.
+        (json!({}), None),
+    ] {
+        assert_eq!(confirmation(fields.clone())?, expected, "{fields}");
+    }
+    Ok(())
+}

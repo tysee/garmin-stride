@@ -220,6 +220,42 @@ pub struct HealthDay {
     pub synced_at: String,
     pub sections: Vec<Section>,
 }
+/// What a stored day says about the night that ended on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NightSleep {
+    /// No sleep with an end time.
+    Missing,
+    /// Garmin has a sleep window but may still extend or refine it: the watch synced only
+    /// part of the night, often while the user is still asleep.
+    Tentative,
+    /// A sleep with an end time that Garmin does not mark as tentative: the user woke up.
+    Final,
+}
+/// The sleep record's `confirmation` value for a window Garmin may still change.
+pub const SLEEP_TENTATIVE: &str = "tentative";
+impl HealthDay {
+    pub fn night_sleep(&self) -> NightSleep {
+        let Some(sleep) = self.sections.iter().find(|s| s.metric == Metric::Sleep) else {
+            return NightSleep::Missing;
+        };
+        let ended = sleep
+            .records
+            .iter()
+            .filter(|r| r.values.contains_key("end_time"));
+        let mut state = NightSleep::Missing;
+        for record in ended {
+            let tentative = record
+                .values
+                .get("confirmation")
+                .is_some_and(|m| m.value == Value::Text(SLEEP_TENTATIVE.into()));
+            if !tentative {
+                return NightSleep::Final;
+            }
+            state = NightSleep::Tentative;
+        }
+        state
+    }
+}
 /// One dataset's summary and its time series as read from the remote source.
 pub struct Dataset {
     pub section: Section,

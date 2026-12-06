@@ -76,7 +76,9 @@ tools through mise. Do not install tools or dependencies without authorization.
   tick refreshes today's daily summary and weigh-ins, and the whole previous day is read
   again over the same connection once the night's `sleep_synced` exists (`settled_on`); when
   the morning windows close first, one fallback read (`fallback_read_on`) still leaves the
-  final read to a later sleep), the due-workout
+  final read to a later sleep; a sleep window Garmin marks tentative is not `sleep_synced`
+  until it is final or the windows close; `extra_ticks` cap the wait at fixed local times),
+  the due-workout
   rules (`due.rs`) and the per-profile state table. `src/interface/scheduler.rs` composes
   ticks from the full-sync step adapters (`sync_runs.trigger = 'scheduler'`, never resumable
   as a manual run). Background sync runs only in `serve --transport http`, only with

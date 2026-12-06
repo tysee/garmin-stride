@@ -11,11 +11,11 @@ use crate::{
     config::Settings,
     events::{CredentialKind, EventType, NewEvent, SqliteEvents},
     garmin::{GarminHealth, GarminSummary, refused_credential},
-    health::{Date, HealthError, Metric, Section, SectionSource},
+    health::{Date, HealthError, Metric, NightSleep, Section, SectionSource},
     history::{ActivityQuery, SqliteHistory},
     scheduler::{
         DueSession, HealthPlan, Mode, ProfileState, SchedulerState, Settle, SqliteScheduler,
-        check_at, due_without_activity, local_date, next_run, plan,
+        check_at, due_without_activity, extra_tick, local_date, morning_over, next_run, plan,
     },
     secrets::Secrets,
     sync::{
@@ -488,6 +488,17 @@ pub(super) fn tick(
     } else {
         0
     };
+    // A sleep window Garmin still calls tentative is not waking up while the morning windows
+    // run; once they are over it is the night there is, and it counts.
+    if !events.exists(&format!("sleep_synced:{today}"))?
+        && morning_over(now, &settings.scheduler, zone)
+        && super::health::service(settings)?
+            .days(date, date)?
+            .iter()
+            .any(|day| day.night_sleep() == NightSleep::Tentative)
+    {
+        events.record_one(&NewEvent::sleep_synced(&today.to_string(), &at))?;
+    }
     state.slept_today = events.exists(&format!("sleep_synced:{today}"))?;
     state.coach_changed = false;
     state.connect_paused = paused(CredentialKind::ConnectSession)?;
@@ -681,10 +692,23 @@ fn run(settings: &Settings, access: &AccessService, gate: &Arc<NetworkGate>, sto
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    match turn(&profile_settings(settings, user), gate, stop, now) {
-                        Ok(next) => wake = wake.min(next),
-                        Err(error) => {
+                    // A panic in one profile's tick must not end background sync for good.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        turn(
+                            &profile_settings(settings, user),
+                            &user.name,
+                            gate,
+                            stop,
+                            now,
+                        )
+                    }));
+                    match result {
+                        Ok(Ok(next)) => wake = wake.min(next),
+                        Ok(Err(error)) => {
                             tracing::warn!(user = %user.name, error = %format!("{error:#}"), "background sync tick failed");
+                        }
+                        Err(_) => {
+                            tracing::error!(user = %user.name, "background sync tick panicked; retrying in a minute");
                         }
                     }
                 }
@@ -701,19 +725,23 @@ fn run(settings: &Settings, access: &AccessService, gate: &Arc<NetworkGate>, sto
 }
 
 /// One profile's turn: tick when due and the Garmin slot is free; returns the next due time.
+/// The due time is stored, and compared with the wall clock at least once a minute, so a
+/// restarted or restored process keeps the timetable and runs a missed tick at once.
 fn turn(
     settings: &Settings,
+    user: &str,
     gate: &Arc<NetworkGate>,
     stop: &AtomicBool,
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>> {
     SqliteHistory::open(settings.database.clone())?;
     let store = SqliteScheduler::attach(settings.database.clone());
-    if let Some(next) = store
+    let due = store
         .load()?
         .and_then(|s| s.next_tick_at)
         .as_deref()
-        .and_then(parse)
+        .and_then(parse);
+    if let Some(next) = due
         && next > now
     {
         return Ok(next);
@@ -728,9 +756,25 @@ fn turn(
     } else {
         Secrets::none()
     };
+    let zone = settings.scheduler.zone()?;
+    let extra = due.and_then(|at| extra_tick(at, &settings.scheduler, zone));
+    tracing::info!(
+        user = %user,
+        due_at = %due.map(stamp).unwrap_or_else(|| "first".into()),
+        late_minutes = due.map_or(0, |at| (now - at).num_minutes()),
+        extra_tick = %extra.map(|t| t.format("%H:%M").to_string()).unwrap_or_default(),
+        "background tick started"
+    );
     let outcome = tick(settings, &secrets, Some(&key_file), now, &|| {
         stop.load(Ordering::SeqCst) || gate.yield_requested()
     })?;
+    tracing::info!(
+        user = %user,
+        mode = %outcome.state.mode,
+        next_tick_at = %outcome.state.next_tick_at.as_deref().unwrap_or(""),
+        error = %outcome.state.last_error.as_deref().unwrap_or(""),
+        "background tick finished"
+    );
     Ok(outcome
         .state
         .next_tick_at
