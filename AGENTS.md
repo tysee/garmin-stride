@@ -243,10 +243,17 @@ tools through mise. Do not install tools or dependencies without authorization.
 
 ## Cloud runs
 
-- A scheduled Claude Code routine may work in this repository in a cloud session.
-  It opens pull requests only and never merges, tags, releases or deploys; the
-  maintainer reviews and merges. Report which checks above could not run in the
-  cloud session.
+- A scheduled Claude Code routine may merge its own pull request through the
+  cloud proxy. Review the full diff against this guide, resolve findings and
+  verify all required checks and approvals. Report any checks that could not
+  run and wait for evidence before merging. Respect drafts, explicit holds
+  and outstanding requests for changes. Never use admin privileges or bypass
+  repository rules.
+- Confirm the target branch and pass the reviewed head SHA to the merge
+  request. If the head changes, repeat the review and checks. Confirm the
+  resulting commit on `main`, recheck acceptance criteria and task status,
+  and report any remaining work. Merge permission grants no authority to
+  tag, release or deploy.
 - `.mcp.json` declares one HTTP MCP server, `intake`, whose URL and bearer token
   come from the run's environment (`INTAKE_MCP_URL`, `INTAKE_MCP_TOKEN`);
   `.claude/settings.json` only enables it. Sessions without those variables do not
