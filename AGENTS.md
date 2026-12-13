@@ -252,8 +252,25 @@ tools through mise. Do not install tools or dependencies without authorization.
 - Confirm the target branch and pass the reviewed head SHA to the merge
   request. If the head changes, repeat the review and checks. Confirm the
   resulting commit on `main`, recheck acceptance criteria and task status,
-  and report any remaining work. Merge permission grants no authority to
-  tag, release or deploy.
+  and report any remaining work.
+- When the assigned task calls for release, the authorized cloud routine
+  may independently create a new annotated tag via the GitHub proxy. Check
+  the complete release scope, the verification steps above and all required
+  approvals for the current `main` SHA. Respect holds. Record the commit
+  and `v<version>` from `Cargo.toml`. Keep private task data out of public
+  artifacts. Never deploy directly.
+- Use `gh api` under `repos/tysee/garmin-stride`. Read `git/ref/tags/<tag>`
+  first. Only on confirmed absence, `POST git/tags` with `tag` and `message`
+  set to the version tag, `type=commit` and `object` set to that commit SHA.
+  If `main` has changed, stop and repeat verification. Otherwise
+  `POST git/refs` with `ref=refs/tags/<tag>` and the returned tag object
+  SHA as `sha`.
+- For an existing ref, after creation or on conflict or timeout, read the
+  ref and `git/tags/<sha>`. Resume only a matching annotated tag with the
+  expected name and direct commit target. Stop on mismatch or uncertainty.
+  Never move, replace or delete tags. Follow the matching Release run and
+  verify both archives, their checksums and the multi-arch digest. Check
+  `latest` separately when applicable.
 - `.mcp.json` declares one HTTP MCP server, `intake`, whose URL and bearer token
   come from the run's environment (`INTAKE_MCP_URL`, `INTAKE_MCP_TOKEN`);
   `.claude/settings.json` only enables it. Sessions without those variables do not
