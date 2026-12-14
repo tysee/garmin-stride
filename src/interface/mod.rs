@@ -26,6 +26,7 @@ mod workout_view;
 mod workouts;
 
 mod listener;
+mod log_fields;
 mod users;
 
 mod benchmark_view;

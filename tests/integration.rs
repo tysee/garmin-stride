@@ -10,6 +10,8 @@ mod health;
 mod history;
 #[path = "cases/http_docs.rs"]
 mod http_docs;
+#[path = "cases/logs.rs"]
+mod logs;
 #[path = "cases/mcp.rs"]
 mod mcp;
 #[path = "cases/mcp_agent.rs"]

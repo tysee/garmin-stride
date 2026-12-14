@@ -17,6 +17,21 @@ refresh needs them. `garmin logout` deletes that file but does not revoke the
 session at Garmin. Stride does not log credentials or protocol payloads. Anything
 your assistant reads is shared with that client and its model provider.
 
+`stride serve` writes JSON log lines to stderr. Their fields are codes, counts, times
+and the profile's user name, never health values, request or response bodies,
+keys or the text of library errors:
+
+- `Garmin call failed` (`warn`): `operation` (method and path, with IDs and dates shown as
+  `{}`), `failure`, `http_status`, `retry_after_s`, `duration_ms` and `attempt`.
+- `request refused` (`warn`): `reason` (`no_header`, `duplicate_header`, `bad_scheme`,
+  `malformed_key`, `unknown_key` for an unknown, revoked or expired key or a disabled
+  user, `bad_host`, `cross_origin`, `query_string`, `network_gate` when another Garmin
+  operation holds the slot), `status`, `path_class` (`mcp`, `health`, `docs`, `other`)
+  and `remote`, the peer address (the HTTPS proxy's, behind one).
+- `MCP tool call`: `tool`, `user`, `result` and `duration_ms`, never the arguments; `info`
+  when it succeeded, `warn` otherwise.
+- `error` lines name the `operation` and an `error_kind` such as `sqlite_database_busy`.
+
 Garmin requests have timeouts and size limits. Reads retry a bounded number of
 times; logins, rate limits and writes with an unknown outcome stop and tell you.
 Saved data stays readable after a failed sync, with its last successful sync time.

@@ -5,7 +5,7 @@
 //! ticks for granted profiles on one OS thread that shares the Garmin slot; `stride scheduler`
 //! shows the state and runs a tick by hand.
 
-use super::{full_sync, network_gate::NetworkGate, output::Output};
+use super::{full_sync, log_fields, network_gate::NetworkGate, output::Output};
 use crate::{
     access::{AccessService, User},
     config::Settings,
@@ -683,6 +683,8 @@ impl Background {
 }
 
 fn run(settings: &Settings, access: &AccessService, gate: &Arc<NetworkGate>, stop: &AtomicBool) {
+    // The last successful tick of each profile seen by this process, for the tick summary.
+    let mut successes = std::collections::HashMap::new();
     while !stop.load(Ordering::SeqCst) {
         let now = Utc::now();
         let mut wake = now + Duration::minutes(1);
@@ -700,12 +702,18 @@ fn run(settings: &Settings, access: &AccessService, gate: &Arc<NetworkGate>, sto
                             gate,
                             stop,
                             now,
+                            &mut successes,
                         )
                     }));
                     match result {
                         Ok(Ok(next)) => wake = wake.min(next),
                         Ok(Err(error)) => {
-                            tracing::warn!(user = %user.name, error = %format!("{error:#}"), "background sync tick failed");
+                            tracing::warn!(
+                                user = %user.name,
+                                failure = if log_fields::is_storage(&error) { "storage" } else { "other" },
+                                error_kind = %log_fields::error_kind(&error),
+                                "background sync tick failed"
+                            );
                         }
                         Err(_) => {
                             tracing::error!(user = %user.name, "background sync tick panicked; retrying in a minute");
@@ -733,14 +741,19 @@ fn turn(
     gate: &Arc<NetworkGate>,
     stop: &AtomicBool,
     now: DateTime<Utc>,
+    successes: &mut std::collections::HashMap<String, DateTime<Utc>>,
 ) -> Result<DateTime<Utc>> {
     SqliteHistory::open(settings.database.clone())?;
     let store = SqliteScheduler::attach(settings.database.clone());
-    let due = store
-        .load()?
-        .and_then(|s| s.next_tick_at)
-        .as_deref()
-        .and_then(parse);
+    let previous = store.load()?.unwrap_or_default();
+    let due = previous.next_tick_at.as_deref().and_then(parse);
+    // Before this process saw a tick, a stored tick without an error is the last success.
+    if !successes.contains_key(user)
+        && previous.last_error.is_none()
+        && let Some(at) = previous.last_tick_at.as_deref().and_then(parse)
+    {
+        successes.insert(user.to_owned(), at);
+    }
     if let Some(next) = due
         && next > now
     {
@@ -765,15 +778,37 @@ fn turn(
         extra_tick = %extra.map(|t| t.format("%H:%M").to_string()).unwrap_or_default(),
         "background tick started"
     );
-    let outcome = tick(settings, &secrets, Some(&key_file), now, &|| {
+    let started = std::time::Instant::now();
+    let _ = crate::garmin::last_failure();
+    let outcome = match tick(settings, &secrets, Some(&key_file), now, &|| {
         stop.load(Ordering::SeqCst) || gate.yield_requested()
-    })?;
-    tracing::info!(
-        user = %user,
-        mode = %outcome.state.mode,
-        next_tick_at = %outcome.state.next_tick_at.as_deref().unwrap_or(""),
-        error = %outcome.state.last_error.as_deref().unwrap_or(""),
-        "background tick finished"
+    }) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // Nothing was recorded: the stored streak stays, and the tick runs again in a minute.
+            tracing::warn!(
+                user = %user,
+                mode = %previous.mode,
+                duration_ms = log_fields::elapsed_ms(started),
+                failure = if log_fields::is_storage(&error) { "storage" } else { "other" },
+                error_kind = %log_fields::error_kind(&error),
+                consecutive_failures = previous.failures.saturating_add(1),
+                since_last_success_s = successes.get(user).map(|at| (Utc::now() - *at).num_seconds()),
+                error = "tick_failed",
+                "background tick finished"
+            );
+            return Ok(now + Duration::minutes(1));
+        }
+    };
+    let finished = Utc::now();
+    if outcome.state.last_error.is_none() {
+        successes.insert(user.to_owned(), finished);
+    }
+    log_finished(
+        user,
+        &outcome,
+        log_fields::elapsed_ms(started),
+        successes.get(user).map(|at| (finished - *at).num_seconds()),
     );
     Ok(outcome
         .state
@@ -781,6 +816,58 @@ fn turn(
         .as_deref()
         .and_then(parse)
         .unwrap_or(now + Duration::minutes(1)))
+}
+
+/// The tick summary: INFO after a clean tick, WARN with the failure's code otherwise. Counts,
+/// codes and times only: never Garmin text, health values, paths or credentials.
+fn log_finished(
+    user: &str,
+    outcome: &TickOutcome,
+    duration_ms: u64,
+    since_last_success_s: Option<i64>,
+) {
+    let saved = |step: Step| {
+        outcome.report.as_ref().map_or(0, |r| {
+            r.steps
+                .iter()
+                .filter(|s| s.step == step)
+                .map(|s| s.saved)
+                .sum::<usize>()
+        })
+    };
+    let state = &outcome.state;
+    let call = crate::garmin::last_failure();
+    let failure = match state.last_error.as_deref() {
+        None => None,
+        Some("garmin_credential_refused") => Some("auth"),
+        Some(_) => Some(call.map_or("other", |c| c.failure.as_str())),
+    };
+    macro_rules! finished {
+        ($level:ident) => {
+            tracing::$level!(
+                user = %user,
+                mode = %state.mode,
+                duration_ms,
+                failure,
+                http_status = call.and_then(|c| c.http_status),
+                consecutive_failures = state.failures,
+                since_last_success_s,
+                next_tick_at = %state.next_tick_at.as_deref().unwrap_or(""),
+                activities_saved = saved(Step::Activities),
+                strength_saved = saved(Step::Strength),
+                health_saved = saved(Step::Health),
+                coach_saved = saved(Step::Coach),
+                due_events = outcome.due_events,
+                error = %state.last_error.as_deref().unwrap_or(""),
+                "background tick finished"
+            )
+        };
+    }
+    if failure.is_some() {
+        finished!(warn);
+    } else {
+        finished!(info);
+    }
 }
 
 // --- CLI ---
