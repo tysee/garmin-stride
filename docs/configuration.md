@@ -85,6 +85,11 @@ records stored before 0.9.0 carry no `confirmation` and count as final. An exter
 loop or timer that ran `stride scheduler tick` at fixed times can give way to
 `[scheduler] extra_ticks`; a config that sets it no longer loads in 0.8.x.
 
+**0.9.x to 0.10.0:** no schema or configuration change; replace the binary and restart
+the server. The server's JSON log lines now carry fixed cause fields (`failure`,
+`http_status`, `operation`, `error_kind` and others described above) instead of library
+error text, so a log filter that matched the earlier messages needs updating.
+
 <details>
 <summary>Upgrading an older development install</summary>
 
