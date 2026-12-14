@@ -63,7 +63,11 @@ impl HistoryMcp {
             let history = profile.history.summary().map_err(history_error)?;
             let health = profile.health.summary().map_err(super::mcp::health_error)?;
             let scheduler = profile.scheduler.load().map_err(|error| {
-                tracing::error!(error = %error, "scheduler state read failed");
+                tracing::error!(
+                    operation = "scheduler_state",
+                    error_kind = %super::log_fields::error_kind(&error),
+                    "scheduler state read failed"
+                );
                 ErrorData::internal_error("local scheduler state is unavailable", None)
             })?;
             let enabled = profile.background_sync;
@@ -197,7 +201,11 @@ impl HistoryMcp {
         .await
         .map_err(join_error)?
         .map_err(|error| {
-            tracing::error!(error = %error, "event journal read failed");
+            tracing::error!(
+                operation = "event_journal",
+                error_kind = %super::log_fields::error_kind(&error),
+                "event journal read failed"
+            );
             ErrorData::internal_error("local event journal is unavailable", None)
         })?;
         result(super::responses::event_page(&page, limit))

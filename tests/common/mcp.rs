@@ -72,6 +72,10 @@ impl HttpMcp {
         Ok(result["result"]["structuredContent"].clone())
     }
     pub fn stop(self) -> Result<()> {
+        self.stop_logs().map(drop)
+    }
+    /// Stop after the same checks as `stop` and return the server's JSON log lines.
+    pub fn stop_logs(self) -> Result<Vec<Value>> {
         let output = self.process.stop()?;
         let logs = String::from_utf8(output.stderr)?;
         ensure!(
@@ -85,8 +89,23 @@ impl HttpMcp {
             "credentials in logs"
         );
         ensure!(output.stdout.is_empty(), "HTTP process wrote to stdout");
-        Ok(())
+        Ok(logs
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect())
     }
+}
+
+/// The log lines whose message is `message`, flattened to their fields plus `level`.
+pub fn lines(logs: &[Value], message: &str) -> Vec<Value> {
+    logs.iter()
+        .filter(|line| line["fields"]["message"] == message)
+        .map(|line| {
+            let mut fields = line["fields"].clone();
+            fields["level"] = line["level"].clone();
+            fields
+        })
+        .collect()
 }
 pub fn payload(name: &str, args: Value) -> Value {
     json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})

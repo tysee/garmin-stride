@@ -523,3 +523,86 @@ fn configs_without_the_new_sections_load_and_typos_in_them_are_refused() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn the_server_logs_each_retry_and_delivery_with_its_attempt() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    // Two events: the first meets a server error, the second a rate limit; both then land.
+    let receiver = Receiver::start(vec![
+        (500, None),
+        (429, Some("1")),
+        (200, None),
+        (200, None),
+    ])?;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let journal = SqliteEvents::attach(fixture.settings.database.clone());
+    let http = HttpMcp::start_with(&fixture, 10, || {
+        configure(&fixture, &receiver.url, true)?;
+        let mut config = garmin_stride::config::Settings::load(&fixture.config)?;
+        config.webhook.backoff_base_seconds = 1;
+        std::fs::write(&fixture.config, toml::to_string(&config)?)?;
+        journal.record_one(&NewEvent::sleep_synced("2026-12-02", &now))?;
+        journal.record_one(&NewEvent::weight_recorded("2026-12-02", &now, &now))?;
+        Ok(())
+    })?;
+    // The sender polls every ten seconds: the retries go out on its second pass.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let delivered = || -> Result<bool> {
+        Ok([1, 2].iter().all(|seq| {
+            journal
+                .get(*seq)
+                .ok()
+                .flatten()
+                .is_some_and(|e| e.state == EventState::Delivered)
+        }))
+    };
+    while Instant::now() < deadline && !delivered()? {
+        thread::sleep(Duration::from_millis(200));
+    }
+    assert!(delivered()?, "events not delivered");
+    receiver.finish()?;
+    let logs = http.stop_logs()?;
+    let retried = crate::common::mcp::lines(&logs, "webhook delivery will be retried");
+    let summary: Vec<(Value, Value, Value, Value)> = retried
+        .iter()
+        .map(|l| {
+            (
+                l["seq"].clone(),
+                l["status"].clone(),
+                l["failure"].clone(),
+                l["attempt"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (json!(1), json!(500), json!("server_error"), json!(1)),
+            (json!(2), json!(429), json!("rate_limited"), json!(1)),
+        ]
+    );
+    for line in &retried {
+        assert_eq!(line["level"], "WARN");
+        assert_eq!(line["user"], "owner");
+        assert!(
+            line["retry_in_s"].as_u64().is_some_and(|s| s >= 1),
+            "{line}"
+        );
+        assert!(line["event_age_s"].is_i64() && line["duration_ms"].is_u64());
+    }
+    let sent = crate::common::mcp::lines(&logs, "webhook delivered");
+    let summary: Vec<(Value, Value, Value)> = sent
+        .iter()
+        .map(|l| (l["seq"].clone(), l["status"].clone(), l["attempt"].clone()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (json!(1), json!(200), json!(2)),
+            (json!(2), json!(200), json!(2))
+        ]
+    );
+    assert!(sent.iter().all(|l| l["level"] == "INFO"));
+    Ok(())
+}
