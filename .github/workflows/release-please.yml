@@ -1,0 +1,47 @@
+# .github/workflows/release-please.yml keeps one release pull request open on main from the
+# Conventional Commit titles merged since the last release. It bumps Cargo.toml, Cargo.lock,
+# CHANGELOG.md and .release-please-manifest.json; nobody edits those versions or tags by hand.
+# When the maintainer merges the release pull request, the next run on main creates the vX.Y.Z
+# tag and its GitHub release, then calls release.yml once with that tag to build, upload the
+# archives and publish the images. Only the maintainer merges the release pull request.
+# RELEASE_PLEASE_TOKEN is optional: without it the workflow token opens the release pull
+# request, and pull requests opened by the workflow token start no checks of their own.
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    name: Release pull request and tag
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    name: Build and publish ${{ needs.release-please.outputs.tag_name }}
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}

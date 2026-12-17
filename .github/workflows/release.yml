@@ -1,17 +1,32 @@
 # .github/workflows/release.yml builds the Linux installer archives for aarch64 and x86_64 on
-# native runners with the same deploy/ scripts maintainers run locally, and publishes them as
-# GitHub Release assets when a v* tag is pushed. The tag must point at a commit on main and
-# equal the crate version; nothing else triggers a build.
+# native runners with the same deploy/ scripts maintainers run locally, and uploads them to the
+# GitHub release of the given tag. release-please creates that tag and release when the
+# maintainer merges its release pull request, and release-please.yml then calls this workflow
+# once with the new tag. The tag must point at a commit on main and equal the crate version.
+# Pushing a v* tag runs nothing: a tag created with the workflow token starts no workflow, and a
+# second trigger on tags would build a release-please release twice when a personal token
+# creates the tag. The manual fallback is "Run workflow" with the tag of an existing release,
+# for example to publish again after a failed run; it never creates a release.
 # The runtime image each archive's executable came from is pushed to ghcr.io/tysee/garmin-stride
-# as <tag>-<arch>; after the release is created, both are joined into the multi-arch <tag> image,
-# whose digest is written to the run summary for deployments that pin it. When <tag> is the
+# as <tag>-<arch>; after the archives are uploaded, both are joined into the multi-arch <tag>
+# image, whose digest is written to the run summary for deployments that pin it. When <tag> is the
 # repository's latest GitHub release, the same digest is then also tagged latest; that step is
 # best effort, so its failure leaves the release and the <tag> image published and the run green.
 name: Release
 
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build and publish, vX.Y.Z
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing GitHub release to build and publish again, vX.Y.Z
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -36,10 +51,18 @@ jobs:
             runner: ubuntu-24.04
     env:
       ARCH: ${{ matrix.arch }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.tag }}
     steps:
+      - name: Check that the tag names an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag $TAG is not vX.Y.Z" >&2; exit 1; }
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName >/dev/null \
+            || { echo "No GitHub release for $TAG; releases are created by release-please only" >&2; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
           fetch-depth: 0
       - name: Check that the tag is on main and matches the crate version
@@ -68,7 +91,7 @@ jobs:
           retention-days: 7
 
   release:
-    name: Publish GitHub release
+    name: Upload release archives
     needs: package
     runs-on: ubuntu-24.04
     permissions:
@@ -81,12 +104,12 @@ jobs:
       - name: Verify archive checksums
         working-directory: dist
         run: sha256sum --check stride-linux-aarch64.tar.gz.sha256 stride-linux-x86_64.tar.gz.sha256
-      - name: Create the release with both archives
+      - name: Upload both archives to the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag }}
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes \
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             dist/stride-linux-aarch64.tar.gz dist/stride-linux-aarch64.tar.gz.sha256 \
             dist/stride-linux-x86_64.tar.gz dist/stride-linux-x86_64.tar.gz.sha256
 
@@ -98,7 +121,7 @@ jobs:
       contents: read
       packages: write
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.tag }}
     steps:
       - name: Join both architecture images under the release tag
         id: tag
