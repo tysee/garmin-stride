@@ -10,7 +10,7 @@ mod health_samples;
 #[cfg(test)]
 mod health_tests;
 mod http;
-pub use http::{check_client, refused_credential};
+pub use http::{CallFailure, FailedCall, check_client, last_failure, refused_credential};
 mod pacing;
 mod personal;
 pub use doctor::{CertificateVariable, NetworkReport, Probe, ProbeOutcome, diagnose};

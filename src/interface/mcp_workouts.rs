@@ -222,7 +222,17 @@ pub(super) fn workout_error(error: WorkoutError) -> ErrorData {
             ErrorData::invalid_params(error.to_string(), None)
         }
         _ => {
-            tracing::error!("local workout operation failed");
+            let kind = match &error {
+                WorkoutError::Storage(source) => {
+                    super::log_fields::source_kind(source.as_ref(), "storage")
+                }
+                _ => "other".into(),
+            };
+            tracing::error!(
+                operation = "workouts",
+                error_kind = %kind,
+                "local workout operation failed"
+            );
             ErrorData::internal_error("local workout storage is unavailable", None)
         }
     }

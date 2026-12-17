@@ -3,6 +3,7 @@
 //! and limited retries for idempotent reads only. Every request is paced per host; reads wait
 //! out HTTP 429 as Garmin asks, within configured bounds. Network failures are classified
 //! (DNS, proxy, TLS, timeout, refused) and name the host and route, never URLs or credentials.
+//! A failed call logs one WARN `Garmin call failed` with a path template and fixed codes only.
 
 use super::pacing::{self, RateWait};
 use crate::config::GarminSettings;
@@ -16,7 +17,7 @@ use reqwest::{
 use serde::de::DeserializeOwned;
 use std::{
     io::Read,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Garmin answered with a non-success status: for 4xx the request was definitely not applied.
@@ -70,6 +71,104 @@ pub(super) fn note_refused(kind: CredentialKind) {
     REFUSED.with(|cell| cell.set(Some(kind)));
 }
 
+/// Why a Garmin call failed: a fixed code for logs and the scheduler's tick summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallFailure {
+    /// HTTP 401/403: the credential was refused.
+    Auth,
+    /// HTTP 429 after every permitted wait, or a wait longer than allowed.
+    RateLimited,
+    /// HTTP 5xx, or no usable answer from the network.
+    Unavailable,
+    Timeout,
+    /// Garmin answered, but not in the expected form.
+    Parse,
+    Other,
+}
+impl CallFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::RateLimited => "rate_limited",
+            Self::Unavailable => "unavailable",
+            Self::Timeout => "timeout",
+            Self::Parse => "parse",
+            Self::Other => "other",
+        }
+    }
+    fn of_status(status: u16) -> Self {
+        match status {
+            401 | 403 => Self::Auth,
+            429 => Self::RateLimited,
+            500..=599 => Self::Unavailable,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// The last failed Garmin call on this thread: its code and HTTP status, if Garmin answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FailedCall {
+    pub failure: CallFailure,
+    pub http_status: Option<u16>,
+}
+thread_local! {
+    /// Like `REFUSED`: step failures cross feature boundaries as text, so the scheduler reads
+    /// the typed cause of the last failed call here. Each tick takes it before and after.
+    static LAST_FAILURE: std::cell::Cell<Option<FailedCall>> = const { std::cell::Cell::new(None) };
+}
+/// Take the last Garmin call that failed on this thread since the last call, if any.
+pub fn last_failure() -> Option<FailedCall> {
+    LAST_FAILURE.with(std::cell::Cell::take)
+}
+
+/// What one call saw, for its failure log line.
+#[derive(Default)]
+struct Attempts {
+    /// Requests sent, the last one included.
+    sent: u32,
+    status: Option<u16>,
+    retry_after_s: Option<u64>,
+    failure: Option<CallFailure>,
+}
+
+/// The request path with every segment that holds a digit (IDs, dates) replaced by `{}`;
+/// the query is never part of it.
+fn operation(method: &Method, path: &str) -> String {
+    let template = path
+        .split('/')
+        .map(|segment| {
+            if segment.bytes().any(|b| b.is_ascii_digit()) {
+                "{}"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("{method} {template}")
+}
+
+/// Log one failed call and keep its cause for the scheduler. Never a URL, body or credential.
+fn log_failure(method: &Method, path: &str, attempts: &Attempts, started: Instant) {
+    let failure = attempts.failure.unwrap_or(CallFailure::Other);
+    LAST_FAILURE.with(|cell| {
+        cell.set(Some(FailedCall {
+            failure,
+            http_status: attempts.status,
+        }))
+    });
+    tracing::warn!(
+        operation = %operation(method, path),
+        failure = failure.as_str(),
+        http_status = attempts.status,
+        retry_after_s = attempts.retry_after_s,
+        duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        attempt = attempts.sent,
+        "Garmin call failed"
+    );
+}
+
 impl GarminHttp {
     pub(super) fn new(
         base: &str,
@@ -101,9 +200,16 @@ impl GarminHttp {
         query: &[(&str, String)],
         body: Option<&serde_json::Value>,
     ) -> Result<T> {
-        let data = self.request(method, path, query, body)?;
-        serde_json::from_slice(&data)
-            .map_err(|_| anyhow::anyhow!("Garmin returned an unexpected JSON response"))
+        let started = Instant::now();
+        let mut attempts = Attempts::default();
+        let data = self
+            .exchange(&method, path, query, body, &mut attempts)
+            .inspect_err(|_| log_failure(&method, path, &attempts, started))?;
+        serde_json::from_slice(&data).map_err(|_| {
+            attempts.failure = Some(CallFailure::Parse);
+            log_failure(&method, path, &attempts, started);
+            anyhow::anyhow!("Garmin returned an unexpected JSON response")
+        })
     }
 
     pub(super) fn request(
@@ -113,6 +219,24 @@ impl GarminHttp {
         query: &[(&str, String)],
         body: Option<&serde_json::Value>,
     ) -> Result<Vec<u8>> {
+        let started = Instant::now();
+        let mut attempts = Attempts::default();
+        let result = self.exchange(&method, path, query, body, &mut attempts);
+        if result.is_err() {
+            log_failure(&method, path, &attempts, started);
+        }
+        result
+    }
+
+    fn exchange(
+        &self,
+        method: &Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+        note: &mut Attempts,
+    ) -> Result<Vec<u8>> {
+        let method = method.clone();
         let read = method == Method::GET;
         let retries = if read { self.settings.read_retries } else { 0 };
         let rate_retries = if read {
@@ -132,13 +256,18 @@ impl GarminHttp {
             if let Some(body) = body {
                 request = request.json(body);
             }
+            note.sent += 1;
+            note.failure = Some(CallFailure::Other);
             match request.send() {
                 Ok(response) => {
                     let status = response.status();
+                    note.status = Some(status.as_u16());
+                    note.failure = Some(CallFailure::of_status(status.as_u16()));
                     if status == StatusCode::TOO_MANY_REQUESTS {
                         pacing::slow_down(&self.base, interval)?;
                         if waits < rate_retries {
                             let seconds = self.rate_limit_wait(&response, waits)?;
+                            note.retry_after_s = Some(seconds);
                             waits += 1;
                             pacing::wait(&RateWait {
                                 seconds,
@@ -165,24 +294,35 @@ impl GarminHttp {
                         }
                         .into());
                     }
+                    note.failure = Some(CallFailure::Unavailable);
                     let mut data = Vec::new();
                     response.take(self.settings.max_response_bytes as u64 + 1).read_to_end(&mut data)
                         .map_err(|_| anyhow::anyhow!("reading Garmin response failed; writes may have an uncertain outcome"))?;
+                    note.failure = Some(CallFailure::Other);
                     ensure!(
                         data.len() <= self.settings.max_response_bytes,
                         "Garmin response exceeds configured size limit"
                     );
+                    note.failure = None;
                     return Ok(data);
                 }
                 Err(error) if (error.is_timeout() || error.is_connect()) && attempt < retries => {
                     self.backoff(attempt)?;
                     attempt += 1;
                 }
-                Err(error) => bail!(
-                    "Garmin network request to {} failed: {}; writes may have an uncertain outcome and must not be repeated blindly. Run `stride doctor` to check the network path",
-                    host(&self.base),
-                    describe(&error, &self.settings)
-                ),
+                Err(error) => {
+                    note.status = None;
+                    note.failure = Some(if error.is_timeout() {
+                        CallFailure::Timeout
+                    } else {
+                        CallFailure::Unavailable
+                    });
+                    bail!(
+                        "Garmin network request to {} failed: {}; writes may have an uncertain outcome and must not be repeated blindly. Run `stride doctor` to check the network path",
+                        host(&self.base),
+                        describe(&error, &self.settings)
+                    )
+                }
             }
         }
     }

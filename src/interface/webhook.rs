@@ -116,6 +116,24 @@ struct Answer {
     retry_after: Option<u64>,
     failure: Option<&'static str>,
 }
+impl Answer {
+    /// A fixed code for logs: why this attempt was not delivered, `None` for a 2xx answer.
+    fn code(&self) -> Option<&'static str> {
+        match self.status {
+            Some(200..=299) => None,
+            Some(408) => Some("timeout"),
+            Some(429) => Some("rate_limited"),
+            Some(500..=599) => Some("server_error"),
+            Some(_) => Some("rejected"),
+            None => Some(match self.failure {
+                Some("timed out") => "timeout",
+                Some("connection failed") => "connect",
+                Some("invalid header value") => "invalid_header",
+                _ => "request",
+            }),
+        }
+    }
+}
 
 fn post(
     client: &Client,
@@ -201,9 +219,16 @@ pub(super) fn deliver_due(
             .unwrap_or(true);
         if too_old {
             events.close(event.seq, EventState::Expired, None, false)?;
+            tracing::warn!(
+                user = %profile,
+                seq = event.seq,
+                attempt = event.attempts,
+                "webhook event expired unsent"
+            );
             continue;
         }
         let body = crate::webhook::body(&event, profile)?;
+        let sent = std::time::Instant::now();
         let answer = post(
             client,
             &url,
@@ -212,6 +237,10 @@ pub(super) fn deliver_due(
             event.kind.as_str(),
             body,
         );
+        let duration_ms = super::log_fields::elapsed_ms(sent);
+        let event_age_s = DateTime::parse_from_rfc3339(&event.occurred_at)
+            .ok()
+            .map(|at| (clock() - at.with_timezone(&Utc)).num_seconds());
         let attempts = event.attempts.saturating_add(1);
         let jitter = {
             use ring::rand::SecureRandom;
@@ -232,17 +261,41 @@ pub(super) fn deliver_due(
             Verdict::Delivered => {
                 events.delivered(event.seq, answer.status.unwrap_or(200), &stamp(clock()))?;
                 delivered += 1;
+                tracing::info!(
+                    user = %profile,
+                    seq = event.seq,
+                    status = answer.status,
+                    attempt = attempts,
+                    duration_ms,
+                    event_age_s,
+                    "webhook delivered"
+                );
             }
             Verdict::Retry(seconds) => {
                 let next = clock() + Duration::seconds(i64::try_from(seconds)?);
                 events.retry_later(event.seq, answer.status, &stamp(next))?;
+                tracing::warn!(
+                    user = %profile,
+                    seq = event.seq,
+                    status = answer.status,
+                    failure = answer.code(),
+                    attempt = attempts,
+                    retry_in_s = seconds,
+                    duration_ms,
+                    event_age_s,
+                    "webhook delivery will be retried"
+                );
             }
             Verdict::Dead => {
                 events.close(event.seq, EventState::Dead, answer.status, true)?;
                 tracing::warn!(
+                    user = %profile,
                     seq = event.seq,
                     status = answer.status,
-                    failure = answer.failure,
+                    failure = answer.code(),
+                    attempt = attempts,
+                    duration_ms,
+                    event_age_s,
                     "webhook event closed as dead"
                 );
             }
@@ -292,7 +345,12 @@ impl Sender {
                                     Utc::now(),
                                     &|| flag.load(Ordering::SeqCst),
                                 ) {
-                                    tracing::warn!(user = %user.name, error = %format!("{error:#}"), "webhook delivery pass failed");
+                                    tracing::warn!(
+                                        user = %user.name,
+                                        failure = if super::log_fields::is_storage(&error) { "storage" } else { "other" },
+                                        error_kind = %super::log_fields::error_kind(&error),
+                                        "webhook delivery pass failed"
+                                    );
                                 }
                             }
                         }

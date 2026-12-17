@@ -9,7 +9,7 @@ use crate::{
     garmin::{KEY, Server, TOKEN, TOKEN_PATH, configure, configure_connect},
     health::day_script,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use garmin_stride::secrets::{Secrets, profile_key_path};
 use serde_json::{Value, json};
 use std::{
@@ -694,5 +694,88 @@ fn a_partly_synced_night_keeps_the_morning_window_until_the_sleep_is_final() -> 
     assert_eq!(late["mode"], "day", "{late}");
     garmin.finish()?;
     assert_eq!(sleep_synced(&fixture)?, [json!({"date":t})]);
+    Ok(())
+}
+
+/// Answers every request with HTTP 503 and a body that must never reach a log.
+fn failing_garmin(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(String, std::thread::JoinHandle<()>)> {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let worker = std::thread::spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut buffer = [0u8; 8192];
+            let _ = stream.read(&mut buffer);
+            let body = GARMIN_BODY;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 503 Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Ok((base, worker))
+}
+const GARMIN_BODY: &str = "garmin-response-sentinel resting_hr=48";
+
+#[test]
+fn a_failed_tick_is_logged_as_a_warning_with_its_cause_and_streak() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.init()?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (base, worker) = failing_garmin(stop.clone())?;
+    configure(&fixture, &base)?;
+    Secrets::save_personal_key(&profile_key_path(&fixture.settings.database.path)?, KEY)?;
+    let http = HttpMcp::start_with(&fixture, 10, || {
+        set_scheduler(&fixture, true)?;
+        let output = fixture
+            .command()
+            .args(["users", "allow-background-sync", "owner"])
+            .output()?;
+        ensure!(output.status.success());
+        Ok(())
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut scheduler = Value::Null;
+    while Instant::now() < deadline && scheduler["last_error"].is_null() {
+        std::thread::sleep(Duration::from_millis(200));
+        scheduler = http.content("get_capabilities_v1", json!({}))?["scheduler"].clone();
+    }
+    let logs = http.stop_logs()?;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = worker.join();
+    assert_eq!(scheduler["last_error"], "garmin_unavailable", "{scheduler}");
+
+    let text = logs.iter().map(Value::to_string).collect::<String>();
+    for secret in [GARMIN_BODY, "resting_hr", KEY, TOKEN] {
+        assert!(!text.contains(secret), "{secret} reached the log");
+    }
+    let calls = crate::common::mcp::lines(&logs, "Garmin call failed");
+    let call = calls.first().context("no failed Garmin call logged")?;
+    assert_eq!(call["level"], "WARN");
+    assert_eq!(call["operation"], format!("POST {TOKEN_PATH}"));
+    assert_eq!(call["failure"], "unavailable");
+    assert_eq!(call["http_status"], 503);
+    assert_eq!(call["attempt"], 1, "writes are never retried");
+    assert!(call["duration_ms"].is_u64());
+    let ticks = crate::common::mcp::lines(&logs, "background tick finished");
+    let tick = ticks.first().context("no tick summary")?;
+    assert_eq!(tick["level"], "WARN", "{tick}");
+    assert_eq!(tick["user"], "owner");
+    assert_eq!(tick["failure"], "unavailable");
+    assert_eq!(tick["http_status"], 503);
+    assert_eq!(tick["consecutive_failures"], 1);
+    assert_eq!(tick["error"], "garmin_unavailable");
+    assert!(tick["duration_ms"].is_u64() && tick["activities_saved"] == 0);
+    assert!(tick["next_tick_at"].as_str().is_some_and(|t| !t.is_empty()));
     Ok(())
 }

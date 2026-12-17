@@ -1,6 +1,7 @@
 //! src/interface/mcp.rs exposes bounded local history tools through the official
 //! Rust MCP SDK. Blocking SQLite work runs off the async transport thread; Garmin
 //! write tools exist only for profiles that carry an administrator's grant.
+//! Each tool call logs its name, profile, result code and duration, never its arguments.
 
 use super::responses::{ActivityPage, StatusResponse};
 use crate::config::{GarminAuthSettings, GarminSettings, HealthSettings};
@@ -9,8 +10,11 @@ use crate::history::{HistoryError, HistoryService};
 use anyhow::{Context, Result};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig},
+    handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ErrorCode, Implementation,
+        ServerCapabilities, ServerConfig,
+    },
     schemars,
     service::RequestContext,
     tool, tool_handler, tool_router,
@@ -243,6 +247,8 @@ pub(super) struct GarminAccess {
 /// One profile's local services; HTTP middleware attaches it, request bodies cannot construct it.
 #[derive(Clone)]
 pub(super) struct AuthenticatedHistory {
+    /// The registered user name (`local` over stdio); logs name the profile by it.
+    pub user: String,
     pub history: HistoryService,
     pub health: HealthService,
     pub workouts: crate::workouts::WorkoutService,
@@ -308,6 +314,11 @@ impl HistoryMcp {
             .claim(std::time::Duration::from_secs(BACKGROUND_YIELD_SECONDS))
             .await
             .ok_or_else(|| {
+                tracing::warn!(
+                    reason = "network_gate",
+                    path_class = "mcp",
+                    "request refused"
+                );
                 ErrorData::internal_error(
                     "another Garmin operation is running on this server; read the draft state before retrying",
                     Some(serde_json::json!({"outcome":"busy"})),
@@ -316,8 +327,49 @@ impl HistoryMcp {
     }
 }
 
+/// A fixed code for how a tool call ended.
+fn call_result(result: &Result<CallToolResponse, ErrorData>) -> &'static str {
+    match result {
+        Ok(CallToolResponse::Complete(done)) if done.is_error == Some(true) => "tool_error",
+        Ok(_) => "ok",
+        Err(error) => match error.code {
+            ErrorCode::INVALID_PARAMS => "invalid_params",
+            ErrorCode::INTERNAL_ERROR => "internal_error",
+            ErrorCode::METHOD_NOT_FOUND => "unknown_tool",
+            ErrorCode::INVALID_REQUEST => "invalid_request",
+            _ => "error",
+        },
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for HistoryMcp {
+    /// The router's own dispatch, plus one log line per call: INFO when it succeeded, WARN
+    /// otherwise. An unknown tool name is logged as `unknown`, never as sent.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let started = std::time::Instant::now();
+        let tool = if self.tool_router.has_route(&request.name) {
+            request.name.to_string()
+        } else {
+            "unknown".into()
+        };
+        let user = self.profile(&context).map(|p| p.user).unwrap_or_default();
+        let call = ToolCallContext::new(self, request, context);
+        let result = self.tool_router.call(call).await;
+        let outcome = call_result(&result);
+        let duration_ms = super::log_fields::elapsed_ms(started);
+        if outcome == "ok" {
+            tracing::info!(tool = %tool, user = %user, result = outcome, duration_ms, "MCP tool call");
+        } else {
+            tracing::warn!(tool = %tool, user = %user, result = outcome, duration_ms, "MCP tool call");
+        }
+        result
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
@@ -351,15 +403,27 @@ pub(super) fn history_error(error: HistoryError) -> ErrorData {
         | HistoryError::InvalidQuery(_)
         | HistoryError::NotStored => ErrorData::invalid_params(error.to_string(), None),
         HistoryError::Upstream(_) => ErrorData::internal_error("Garmin is unavailable", None),
-        HistoryError::Storage(_) => {
-            tracing::error!(error = %error, "history query failed");
+        HistoryError::Storage(ref source) => {
+            tracing::error!(
+                operation = "history",
+                error_kind = %super::log_fields::source_kind(source.as_ref(), "storage"),
+                "history query failed"
+            );
             ErrorData::internal_error("local history storage is unavailable", None)
         }
     }
 }
 
 pub(super) fn join_error(error: tokio::task::JoinError) -> ErrorData {
-    tracing::error!(error = %error, "history task failed");
+    tracing::error!(
+        operation = "blocking_task",
+        error_kind = if error.is_panic() {
+            "panic"
+        } else {
+            "cancelled"
+        },
+        "history task failed"
+    );
     ErrorData::internal_error("local history task failed", None)
 }
 
@@ -367,8 +431,12 @@ pub(super) fn health_error(error: HealthError) -> ErrorData {
     match error {
         HealthError::Invalid(_) => ErrorData::invalid_params(error.to_string(), None),
         HealthError::Upstream(_) => ErrorData::internal_error("Garmin health is unavailable", None),
-        HealthError::Storage(_) => {
-            tracing::error!("local health storage is unavailable");
+        HealthError::Storage(ref source) => {
+            tracing::error!(
+                operation = "health",
+                error_kind = %super::log_fields::source_kind(source.as_ref(), "storage"),
+                "local health storage is unavailable"
+            );
             ErrorData::internal_error("local health storage is unavailable", None)
         }
     }

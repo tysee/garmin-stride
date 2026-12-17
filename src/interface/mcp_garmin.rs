@@ -281,8 +281,12 @@ fn garmin_error(error: WorkoutError) -> ErrorData {
         WorkoutError::Upstream(_) => {
             ErrorData::internal_error(error.to_string(), Some(json!({"outcome":"upstream"})))
         }
-        WorkoutError::Storage(_) => {
-            tracing::error!("local workout storage failed during a Garmin operation");
+        WorkoutError::Storage(source) => {
+            tracing::error!(
+                operation = "garmin_workouts",
+                error_kind = %super::log_fields::source_kind(source.as_ref(), "storage"),
+                "local workout storage failed during a Garmin operation"
+            );
             ErrorData::internal_error("local workout storage is unavailable", None)
         }
     }

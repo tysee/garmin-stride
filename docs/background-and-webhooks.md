@@ -88,7 +88,12 @@ The next tick's time is stored in the profile database, and the server compares 
 with the wall clock at least once a minute. A restarted, or restored, server keeps the
 timetable and runs a tick it missed as soon as it is back. Every tick logs
 `background tick started` (its due time, how late it is, and the extra tick it stands
-for) and `background tick finished` (mode, next tick, error code) at `info`.
+for) and `background tick finished`: mode, next tick, `duration_ms`, how many activities,
+strength sets, health days and Coach weeks it saved, and due events. A clean tick logs it
+at `info`. A tick with an error code logs it at `warn` with `failure` (`auth`,
+`rate_limited`, `unavailable`, `timeout`, `parse`, `storage` or `other`), Garmin's
+`http_status`, `consecutive_failures` and `since_last_success_s` (known once this server
+has seen a successful tick, or one is stored).
 
 ### Keep daily totals fresh
 
@@ -285,6 +290,11 @@ Delivery is at least once: a receiver that answers too late may see the same
 `event_id` again. `stride events list --state dead` shows what failed, and
 `stride events retry SEQ` queues one event again from its first attempt.
 `stride webhook deliver` runs one pass by hand. Redirects are not followed.
+
+The server logs each attempt with the event's `seq`, the receiver's `status`, `attempt`,
+`duration_ms` and `event_age_s`: `webhook delivered` at `info`, and at `warn`
+`webhook delivery will be retried` (with `failure` and `retry_in_s`) or
+`webhook event closed as dead`. Bodies and signatures are never logged.
 
 ### Verify the signature
 

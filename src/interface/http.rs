@@ -1,5 +1,6 @@
 //! src/interface/http.rs authenticates each HTTP request against the local access registry.
 //! Only the verified user's history enters MCP; socket and request bounds also cover unauthenticated traffic.
+//! Every refused request logs one WARN `request refused` with a fixed reason, never the key.
 
 use super::{
     listener::BoundedListener,
@@ -14,7 +15,7 @@ use crate::{
 use anyhow::{Context, Result};
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State, connect_info::Connected},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -23,7 +24,7 @@ use axum::{
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use std::{future::IntoFuture, sync::Arc, time::Duration};
+use std::{future::IntoFuture, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tower::limit::ConcurrencyLimitLayer;
@@ -115,9 +116,12 @@ pub(super) async fn serve(access: AccessService, settings: &Settings) -> Result<
     if !http.bind.ip().is_loopback() {
         tracing::warn!("non-loopback HTTP listener requires a protected network and HTTPS ingress");
     }
-    let server = axum::serve(listener, router)
-        .with_graceful_shutdown(cancellation.clone().cancelled_owned())
-        .into_future();
+    let server = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<Remote>(),
+    )
+    .with_graceful_shutdown(cancellation.clone().cancelled_owned())
+    .into_future();
     tokio::pin!(server);
     let result = tokio::select! {
         result = &mut server => result.context("serving HTTP"),
@@ -142,15 +146,59 @@ pub(super) async fn serve(access: AccessService, settings: &Settings) -> Result<
     result
 }
 
+/// The peer address of a connection accepted by the bounded listener.
+#[derive(Clone, Copy, Debug)]
+struct Remote(SocketAddr);
+impl Connected<axum::serve::IncomingStream<'_, BoundedListener>> for Remote {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, BoundedListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+/// The documented route family of a path; any other path is `other`, never the path itself.
+fn path_class(request: &Request) -> &'static str {
+    let path = request.uri().path();
+    if path == "/api/v1/mcp" || path.starts_with("/api/v1/mcp/") {
+        "mcp"
+    } else if path == "/api/v1/health" {
+        "health"
+    } else if path.starts_with("/api/v1/docs") || path == "/api/v1/openapi.json" {
+        "docs"
+    } else {
+        "other"
+    }
+}
+
+/// Log one refused request: a fixed reason, the route family and the peer address only.
+fn refused(request: &Request, reason: &'static str, status: StatusCode) {
+    let remote = request
+        .extensions()
+        .get::<ConnectInfo<Remote>>()
+        .map(|info| info.0.0.to_string());
+    tracing::warn!(
+        reason,
+        status = status.as_u16(),
+        path_class = path_class(request),
+        remote = remote.as_deref().unwrap_or(""),
+        "request refused"
+    );
+}
+
 async fn request_boundary(
     State(state): State<AuthState>,
     request: Request,
     next: Next,
 ) -> Response {
-    if !allowed_host(&request, &state.allowed_hosts) || !same_origin(&request) {
+    if !allowed_host(&request, &state.allowed_hosts) {
+        refused(&request, "bad_host", StatusCode::FORBIDDEN);
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !same_origin(&request) {
+        refused(&request, "cross_origin", StatusCode::FORBIDDEN);
         return StatusCode::FORBIDDEN.into_response();
     }
     if request.uri().query().is_some() {
+        refused(&request, "query_string", StatusCode::BAD_REQUEST);
         return StatusCode::BAD_REQUEST.into_response();
     }
     let mut response = next.run(request).await;
@@ -179,23 +227,31 @@ fn same_origin(request: &Request) -> bool {
 }
 
 async fn authorize(State(state): State<AuthState>, mut request: Request, next: Next) -> Response {
-    let digest = match bearer(&request).and_then(|token| key_digest(token).ok()) {
-        Some(digest) => digest,
-        None => return unauthorized(),
-    };
+    let digest =
+        match bearer(&request).and_then(|token| key_digest(token).map_err(|_| "malformed_key")) {
+            Ok(digest) => digest,
+            Err(reason) => {
+                refused(&request, reason, StatusCode::UNAUTHORIZED);
+                return unauthorized();
+            }
+        };
     // The request timeout bounds this wait; the gate only serializes blocking SQLite work.
     let permit = match state.blocking_gate.clone().acquire_owned().await {
         Ok(permit) => permit,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => {
+            refused(&request, "shutting_down", StatusCode::SERVICE_UNAVAILABLE);
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     };
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let user = state
             .access
-            .authorize(&digest, chrono::Utc::now().timestamp())?;
+            .authorize(&digest, chrono::Utc::now().timestamp())
+            .map_err(Denial::Access)?;
         // The server config's Garmin endpoints apply to every profile; only the session is per user.
-        let personal_key_path = crate::secrets::profile_key_path(&user.database_path)
-            .map_err(|e| AccessError::Storage(e.into()))?;
+        let personal_key_path =
+            crate::secrets::profile_key_path(&user.database_path).map_err(Denial::Profile)?;
         let garmin = user.garmin_writes.then(|| GarminAccess {
             settings: state.garmin.clone(),
             health: state.health_settings.clone(),
@@ -210,9 +266,9 @@ async fn authorize(State(state): State<AuthState>, mut request: Request, next: N
             ..state.database
         };
         // One validating open covers the profile; the other adapters attach without I/O.
-        let history =
-            SqliteHistory::open(settings.clone()).map_err(|e| AccessError::Storage(e.into()))?;
-        Ok::<_, AccessError>(AuthenticatedHistory {
+        let history = SqliteHistory::open(settings.clone()).map_err(Denial::Profile)?;
+        Ok::<_, Denial>(AuthenticatedHistory {
+            user: user.name,
             history: HistoryService::new(Arc::new(history), state.max_page_size),
             health: HealthService::new(
                 Arc::new(SqliteHealth::attach(settings.clone(), state.calendar_zone)),
@@ -237,31 +293,67 @@ async fn authorize(State(state): State<AuthState>, mut request: Request, next: N
             request.extensions_mut().insert(history);
             next.run(request).await
         }
-        Ok(Err(AccessError::Denied)) => unauthorized(),
-        _ => {
-            tracing::error!("access registry or user history unavailable");
+        Ok(Err(Denial::Access(AccessError::Denied))) => {
+            // Unknown, revoked or expired key, or a disabled user: one answer for all.
+            refused(&request, "unknown_key", StatusCode::UNAUTHORIZED);
+            unauthorized()
+        }
+        Ok(Err(Denial::Access(_))) => {
+            tracing::error!(
+                operation = "authorize",
+                error_kind = "access_registry",
+                "access registry unavailable"
+            );
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+        Ok(Err(Denial::Profile(error))) => {
+            tracing::error!(
+                operation = "open_profile",
+                error_kind = %super::log_fields::error_kind(&error),
+                "user history unavailable"
+            );
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+        Err(_) => {
+            tracing::error!(
+                operation = "authorize",
+                error_kind = "task_failed",
+                "access check task failed"
+            );
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }
 }
 
-fn bearer(request: &Request) -> Option<&str> {
-    if request
+/// Why an authenticated profile could not be served.
+enum Denial {
+    Access(AccessError),
+    Profile(anyhow::Error),
+}
+
+/// The Bearer token, or the fixed reason it is unusable.
+fn bearer(request: &Request) -> Result<&str, &'static str> {
+    match request
         .headers()
         .get_all(header::AUTHORIZATION)
         .iter()
         .count()
-        != 1
     {
-        return None;
+        0 => return Err("no_header"),
+        1 => {}
+        _ => return Err("duplicate_header"),
     }
     let value = request
         .headers()
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    scheme.eq_ignore_ascii_case("Bearer").then_some(token)
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .ok_or("bad_scheme")?;
+    let (scheme, token) = value.split_once(' ').ok_or("bad_scheme")?;
+    if scheme.eq_ignore_ascii_case("Bearer") {
+        Ok(token)
+    } else {
+        Err("bad_scheme")
+    }
 }
 fn unauthorized() -> Response {
     (

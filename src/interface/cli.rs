@@ -562,6 +562,7 @@ fn serve_stdio(settings: Settings) -> Result<()> {
     let personal_key_path = crate::secrets::profile_key_path(&settings.database.path)?;
     let server = HistoryMcp::new(
         AuthenticatedHistory {
+            user: "local".into(),
             history: history(&settings)?,
             health: super::health::service(&settings)?,
             workouts: super::workouts::service(&settings)?,
