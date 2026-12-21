@@ -30,21 +30,21 @@ Pass `x86_64` instead of `aarch64` for an x86_64 host; that build needs an x86_6
 build host or Rosetta, since `rustc` crashes under QEMU emulation on Apple Silicon,
 so use the release workflow there. Pushing a `v<version>` tag on a `main` commit,
 matching the version in `Cargo.toml`, runs
-[the release workflow](../.github/workflows/release.yml), which packages both
-architectures with these scripts on native GitHub runners and attaches the archives
-to the GitHub release, so other systems download a finished archive instead of
-building:
+[the release workflow](../.github/workflows/release.yml), which packages x86_64
+with these scripts on a native GitHub runner and attaches the archive to the GitHub
+release, so x86_64 systems download a finished archive instead of building:
 
 ```
-https://github.com/tysee/garmin-stride/releases/download/v<version>/stride-linux-<arch>.tar.gz
-https://github.com/tysee/garmin-stride/releases/latest/download/stride-linux-<arch>.tar.gz
+https://github.com/tysee/garmin-stride/releases/download/v<version>/stride-linux-x86_64.tar.gz
+https://github.com/tysee/garmin-stride/releases/latest/download/stride-linux-x86_64.tar.gz
 ```
 
-Each archive has a `.sha256` file beside it. Tags on other branches and tags that
+The workflow does not build aarch64; package it with the commands above. The archive
+has a `.sha256` file beside it. Tags on other branches and tags that
 do not match the crate version stop the workflow before any build.
 
-The same release publishes the container image the archives' executables were
-taken from, for Linux ARM64 and x86_64:
+The same release publishes the container image the archive's executable was
+taken from, for Linux x86_64:
 
 ```
 ghcr.io/tysee/garmin-stride:v<version>
@@ -54,7 +54,7 @@ ghcr.io/tysee/garmin-stride:latest
 The workflow's run summary prints its digest; pin `@sha256:<digest>` in
 deployments rather than the tag. `latest` is a moving tag for deployments that
 should pick up each new release without an edit: once `v<version>` is published,
-the workflow points `latest` at the same multi-arch digest, but only when that tag
+the workflow points `latest` at the same digest, but only when that tag
 is the repository's latest GitHub release (the one `releases/latest/download`
 serves), so a prerelease or a re-run of an older release never moves it.
 Tagging `latest` is best effort. If it fails, `v<version>` and the release stay

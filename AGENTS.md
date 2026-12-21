@@ -269,7 +269,7 @@ tools through mise. Do not install tools or dependencies without authorization.
   ref and `git/tags/<sha>`. Resume only a matching annotated tag with the
   expected name and direct commit target. Stop on mismatch or uncertainty.
   Never move, replace or delete tags. Follow the matching Release run and
-  verify both archives, their checksums and the multi-arch digest. Check
+  verify the x86_64 archive, its checksum and the image digest. Check
   `latest` separately when applicable.
 - `.mcp.json` declares one HTTP MCP server, `intake`, whose URL and bearer token
   come from the run's environment (`INTAKE_MCP_URL`, `INTAKE_MCP_TOKEN`);
@@ -290,12 +290,13 @@ tools through mise. Do not install tools or dependencies without authorization.
   payloads: only application tracing targets are enabled, including at debug/trace.
 - `deploy/package.sh <arch>` builds `dist/stride-linux-<arch>.tar.gz` for aarch64 and
   x86_64 from the Containerfile, with Caddy pins in `deploy/release.conf`.
-  `.github/workflows/release.yml` runs the same scripts on native runners for `v*` tags
-  only (the tag must sit on `main` and equal the crate version) and attaches both
-  archives to the GitHub release; there is no manual or branch build. The runtime
-  image each archive's executable came from (`STRIDE_IMAGE_TAG`) is pushed to
-  `ghcr.io/tysee/garmin-stride` as `<tag>-<arch>` and, once the release exists,
-  joined into the multi-arch `<tag>` image whose digest the run summary prints;
+  `.github/workflows/release.yml` runs the same scripts on a native runner for `v*` tags
+  only (the tag must sit on `main` and equal the crate version) and attaches the x86_64
+  archive to the GitHub release; it builds no aarch64 archive or image, so aarch64 is
+  packaged locally. There is no manual or branch build. The runtime
+  image the archive's executable came from (`STRIDE_IMAGE_TAG`) is pushed to
+  `ghcr.io/tysee/garmin-stride` as `<tag>-x86_64` and, once the release exists,
+  published as the `<tag>` manifest list whose digest the run summary prints;
   when `<tag>` is the latest GitHub release the same digest is also tagged `latest`
   (best effort: a failure there warns and never fails or undoes the `<tag>` publish).
   Pinned deployments use the digest; `latest` is the moving tag. The x86_64
