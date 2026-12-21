@@ -1,9 +1,9 @@
-# .github/workflows/release.yml builds the Linux installer archives for aarch64 and x86_64 on
-# native runners with the same deploy/ scripts maintainers run locally, and publishes them as
-# GitHub Release assets when a v* tag is pushed. The tag must point at a commit on main and
-# equal the crate version; nothing else triggers a build.
-# The runtime image each archive's executable came from is pushed to ghcr.io/tysee/garmin-stride
-# as <tag>-<arch>; after the release is created, both are joined into the multi-arch <tag> image,
+# .github/workflows/release.yml builds the Linux x86_64 installer archive on a native runner with
+# the same deploy/ scripts maintainers run locally, and publishes it as a GitHub Release asset
+# when a v* tag is pushed. aarch64 is not built here: package it locally with deploy/package.sh.
+# The tag must point at a commit on main and equal the crate version; nothing else triggers a build.
+# The runtime image the archive's executable came from is pushed to ghcr.io/tysee/garmin-stride
+# as <tag>-<arch>; after the release is created, it is published as the <tag> manifest list,
 # whose digest is written to the run summary for deployments that pin it. When <tag> is the
 # repository's latest GitHub release, the same digest is then also tagged latest; that step is
 # best effort, so its failure leaves the release and the <tag> image published and the run green.
@@ -30,8 +30,6 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
           - arch: x86_64
             runner: ubuntu-24.04
     env:
@@ -80,18 +78,17 @@ jobs:
           merge-multiple: true
       - name: Verify archive checksums
         working-directory: dist
-        run: sha256sum --check stride-linux-aarch64.tar.gz.sha256 stride-linux-x86_64.tar.gz.sha256
-      - name: Create the release with both archives
+        run: sha256sum --check stride-linux-x86_64.tar.gz.sha256
+      - name: Create the release with the archive
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes \
-            dist/stride-linux-aarch64.tar.gz dist/stride-linux-aarch64.tar.gz.sha256 \
             dist/stride-linux-x86_64.tar.gz dist/stride-linux-x86_64.tar.gz.sha256
 
   image:
-    name: Publish multi-arch image
+    name: Publish release image
     needs: release
     runs-on: ubuntu-24.04
     permissions:
@@ -100,7 +97,7 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
     steps:
-      - name: Join both architecture images under the release tag
+      - name: Publish the architecture image under the release tag
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,7 +105,6 @@ jobs:
         run: |
           printf '%s' "$GH_TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin
           podman manifest create "$IMAGE:$TAG"
-          podman manifest add "$IMAGE:$TAG" "docker://$IMAGE:$TAG-aarch64"
           podman manifest add "$IMAGE:$TAG" "docker://$IMAGE:$TAG-x86_64"
           podman manifest push --all --digestfile digest "$IMAGE:$TAG" "docker://$IMAGE:$TAG"
           echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"

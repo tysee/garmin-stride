@@ -65,7 +65,7 @@ stride ui --compact      # small-screen layout
 ```
 
 Prefer not to build? [GitHub Releases](https://github.com/tysee/garmin-stride/releases)
-carry installer archives for Linux aarch64 and x86_64 (see
+carry an installer archive for Linux x86_64; package aarch64 yourself (see
 [deployment](docs/deployment.md#raspberry-pi)). Have a release binary already? Put
 it on PATH and pass `--config /absolute/path/config.toml`; neither Rust nor mise is
 needed at runtime.
