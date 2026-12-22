@@ -1,27 +1,68 @@
 # .github/workflows/release.yml builds the Linux x86_64 installer archive on a native runner with
 # the same deploy/ scripts maintainers run locally, and publishes it as a GitHub Release asset
-# when a v* tag is pushed. aarch64 is not built here: package it locally with deploy/package.sh.
-# The tag must point at a commit on main and equal the crate version; nothing else triggers a build.
-# The runtime image the archive's executable came from is pushed to ghcr.io/tysee/garmin-stride
-# as <tag>-<arch>; after the release is created, it is published as the <tag> manifest list,
-# whose digest is written to the run summary for deployments that pin it. When <tag> is the
-# repository's latest GitHub release, the same digest is then also tagged latest; that step is
-# best effort, so its failure leaves the release and the <tag> image published and the run green.
+# when a promotion (a pull request from main into release) is merged. aarch64 is not built here:
+# package it locally with deploy/package.sh. The version comes from Cargo.toml; the run stops before
+# any build when tag v<version> already exists or when the release head is not a promoted main
+# commit. This workflow is the only creator of release tags: it creates v<version> on the release
+# head together with the GitHub release. The runtime image the archive's executable came from is
+# pushed to ghcr.io/tysee/garmin-stride as <tag>-<arch>; after the release is created, it is
+# published as the <tag> manifest list, whose digest is written to the run summary for deployments
+# that pin it. When <tag> is the repository's latest GitHub release, the same digest is then also
+# tagged latest; that step is best effort, so its failure leaves the release and the <tag> image
+# published and the run green.
 name: Release
 
 on:
   push:
-    tags: ['v*']
+    branches: [release]
 
 permissions:
   contents: read
+
+# One release at a time; a later promotion waits for the running one instead of cancelling it.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
   IMAGE: ghcr.io/tysee/garmin-stride
 
 jobs:
+  version:
+    name: Read the release version
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # A promotion merge commit has the release head as its first parent and the promoted main
+      # commit as its second, and the same tree as that main commit: the release ships exactly
+      # what main reviewed.
+      - name: Check that the release head is a promoted main commit
+        run: |
+          promoted=$(git rev-parse --verify --quiet HEAD^2) || { echo "Release head $GITHUB_SHA is not a merge commit; release only receives promotions from main" >&2; exit 1; }
+          git merge-base --is-ancestor "$promoted" origin/main || { echo "Promoted commit $promoted is not on main" >&2; exit 1; }
+          [[ "$(git rev-parse HEAD^{tree})" == "$(git rev-parse "$promoted^{tree}")" ]] || { echo "Release head $GITHUB_SHA differs from the promoted main commit $promoted" >&2; exit 1; }
+      - name: Read the version and check that its tag does not exist
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [[ -n "$version" ]] || { echo "No version in Cargo.toml" >&2; exit 1; }
+          tag="v$version"
+          existing=$(git ls-remote --tags origin "refs/tags/$tag") || { echo "Cannot read the tags of origin" >&2; exit 1; }
+          if [[ -n "$existing" ]]; then
+            echo "Tag $tag already exists; bump the version in Cargo.toml with a pull request into main, then promote again" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release: $tag at $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
   package:
     name: Package ${{ matrix.arch }}
+    needs: version
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -34,17 +75,11 @@ jobs:
             runner: ubuntu-24.04
     env:
       ARCH: ${{ matrix.arch }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Check that the tag is on main and matches the crate version
-        run: |
-          git merge-base --is-ancestor HEAD origin/main || { echo "Tag $TAG is not on main; release tags are created from main only" >&2; exit 1; }
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          [[ "$TAG" == "v$version" ]] || { echo "Tag $TAG does not match Cargo.toml version $version" >&2; exit 1; }
       - name: Fetch pinned Caddy
         run: bash deploy/fetch-caddy.sh "$ARCH"
       - name: Package installer archive
@@ -67,7 +102,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: package
+    needs: [version, package]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -79,23 +114,30 @@ jobs:
       - name: Verify archive checksums
         working-directory: dist
         run: sha256sum --check stride-linux-x86_64.tar.gz.sha256
-      - name: Create the release with the archive
+      # gh release create creates the tag on the release head. Check again just before it, so a tag
+      # created since the version job is never reused for another commit.
+      - name: Create the tag and the release with the archive
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes \
+          existing=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG") || { echo "Cannot read the tags of $GITHUB_REPOSITORY" >&2; exit 1; }
+          [[ -z "$existing" ]] || { echo "Tag $TAG already exists; nothing is published" >&2; exit 1; }
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes \
             dist/stride-linux-x86_64.tar.gz dist/stride-linux-x86_64.tar.gz.sha256
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          [[ "$tagged" == "$GITHUB_SHA" ]] || { echo "Tag $TAG resolves to $tagged, expected $GITHUB_SHA" >&2; exit 1; }
+          echo "Tag: $TAG at $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
   image:
     name: Publish release image
-    needs: release
+    needs: [version, release]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - name: Publish the architecture image under the release tag
         id: tag

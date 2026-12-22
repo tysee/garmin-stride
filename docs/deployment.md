@@ -28,11 +28,12 @@ mise run installer:package aarch64       # dist/stride-linux-aarch64.tar.gz + .s
 
 Pass `x86_64` instead of `aarch64` for an x86_64 host; that build needs an x86_64
 build host or Rosetta, since `rustc` crashes under QEMU emulation on Apple Silicon,
-so use the release workflow there. Pushing a `v<version>` tag on a `main` commit,
-matching the version in `Cargo.toml`, runs
+so use the release workflow there. A release is a promotion: merging a pull request
+from `main` into the `release` branch runs
 [the release workflow](../.github/workflows/release.yml), which packages x86_64
-with these scripts on a native GitHub runner and attaches the archive to the GitHub
-release, so x86_64 systems download a finished archive instead of building:
+with these scripts on a native GitHub runner, creates the `v<version>` tag from
+`Cargo.toml` on the release head and attaches the archive to the GitHub release,
+so x86_64 systems download a finished archive instead of building:
 
 ```
 https://github.com/tysee/garmin-stride/releases/download/v<version>/stride-linux-x86_64.tar.gz
@@ -40,8 +41,11 @@ https://github.com/tysee/garmin-stride/releases/latest/download/stride-linux-x86
 ```
 
 The workflow does not build aarch64; package it with the commands above. The archive
-has a `.sha256` file beside it. Tags on other branches and tags that
-do not match the crate version stop the workflow before any build.
+has a `.sha256` file beside it. The version changes only through a pull request into
+`main` that edits `Cargo.toml` and `Cargo.lock`; tags are never created by hand. A
+push to `release` that is not a promotion of a `main` commit, or whose `v<version>`
+tag already exists, stops the workflow before any build. The `Promotion` check fails
+for a pull request into `release` from any branch other than `main`.
 
 The same release publishes the container image the archive's executable was
 taken from, for Linux x86_64:
