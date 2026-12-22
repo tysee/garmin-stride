@@ -90,6 +90,10 @@ the server. The server's JSON log lines now carry fixed cause fields (`failure`,
 `http_status`, `operation`, `error_kind` and others described above) instead of library
 error text, so a log filter that matched the earlier messages needs updating.
 
+**0.10.1 to 0.10.2:** no schema, configuration or runtime change. Releases are now
+published by merging a pull request from `main` into `release`; the release workflow
+creates the `v<version>` tag (see [deployment](deployment.md#raspberry-pi)).
+
 **0.10.0 to 0.10.1:** no schema, configuration or runtime change. Release assets now
 carry only the Linux x86_64 archive and image; package aarch64 locally with
 `deploy/package.sh aarch64` (see [deployment](deployment.md#raspberry-pi)).
