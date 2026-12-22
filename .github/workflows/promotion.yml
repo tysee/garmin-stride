@@ -1,0 +1,28 @@
+# .github/workflows/promotion.yml checks every pull request into release. A release is a
+# promotion: a pull request from main of this repository into release, merged with a merge
+# commit. Any other head (another branch, or a fork's branch named main) fails this check.
+# The repository's ruleset on release can require it.
+name: Promotion
+
+on:
+  pull_request:
+    branches: [release]
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  promotion:
+    name: Promotion from main
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check that the pull request promotes main
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [[ "$HEAD_REPO" != "$GITHUB_REPOSITORY" || "$HEAD_REF" != "main" ]]; then
+            echo "Not a promotion: a pull request into release must come from $GITHUB_REPOSITORY main; this one is from $HEAD_REPO $HEAD_REF" >&2
+            exit 1
+          fi
+          echo "Promotion of $GITHUB_REPOSITORY main"

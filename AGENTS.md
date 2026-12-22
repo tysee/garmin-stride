@@ -253,24 +253,23 @@ tools through mise. Do not install tools or dependencies without authorization.
   request. If the head changes, repeat the review and checks. Confirm the
   resulting commit on `main`, recheck acceptance criteria and task status,
   and report any remaining work.
-- When the assigned task calls for release, the authorized cloud routine
-  may independently create a new annotated tag via the GitHub proxy. Check
-  the complete release scope, the verification steps above and all required
-  approvals for the current `main` SHA. Respect holds. Record the commit
-  and `v<version>` from `Cargo.toml`. Keep private task data out of public
-  artifacts. Never deploy directly.
-- Use `gh api` under `repos/tysee/garmin-stride`. Read `git/ref/tags/<tag>`
-  first. Only on confirmed absence, `POST git/tags` with `tag` and `message`
-  set to the version tag, `type=commit` and `object` set to that commit SHA.
-  If `main` has changed, stop and repeat verification. Otherwise
-  `POST git/refs` with `ref=refs/tags/<tag>` and the returned tag object
-  SHA as `sha`.
-- For an existing ref, after creation or on conflict or timeout, read the
-  ref and `git/tags/<sha>`. Resume only a matching annotated tag with the
-  expected name and direct commit target. Stop on mismatch or uncertainty.
-  Never move, replace or delete tags. Follow the matching Release run and
-  verify the x86_64 archive, its checksum and the image digest. Check
-  `latest` separately when applicable.
+- A release is a promotion: a pull request from `main` into `release`, merged with
+  a merge commit. Its merge starts `.github/workflows/release.yml`. Never commit or
+  push to `release`, and never merge another branch into it. A fix goes into `main`
+  first and ships with the next promotion. The `Promotion` check fails for a pull
+  request into `release` from any head other than this repository's `main`.
+- The version is a normal pull request into `main` that changes `version` in
+  `Cargo.toml` and the `garmin-stride` entry of `Cargo.lock`. Promote only after it
+  merges: the Release run fails when tag `v<version>` already exists.
+- Never create, move, replace or delete a tag by hand. The Release run alone creates
+  `v<version>` on the release head, together with the GitHub release.
+- When the assigned task calls for release, the authorized cloud routine may open
+  and merge the promotion under the merge rules above. Review the full range
+  `release..main`, stop if unrelated work would ship, and confirm the `Promotion`
+  check at the reviewed head. Follow the Release run of the merge commit and verify
+  the tag, the x86_64 archive, its checksum and the image digest. Check `latest`
+  separately when applicable. Keep private task data out of public artifacts.
+  Never deploy directly.
 - `.mcp.json` declares one HTTP MCP server, `intake`, whose URL and bearer token
   come from the run's environment (`INTAKE_MCP_URL`, `INTAKE_MCP_TOKEN`);
   `.claude/settings.json` only enables it. Sessions without those variables do not
@@ -290,10 +289,12 @@ tools through mise. Do not install tools or dependencies without authorization.
   payloads: only application tracing targets are enabled, including at debug/trace.
 - `deploy/package.sh <arch>` builds `dist/stride-linux-<arch>.tar.gz` for aarch64 and
   x86_64 from the Containerfile, with Caddy pins in `deploy/release.conf`.
-  `.github/workflows/release.yml` runs the same scripts on a native runner for `v*` tags
-  only (the tag must sit on `main` and equal the crate version) and attaches the x86_64
-  archive to the GitHub release; it builds no aarch64 archive or image, so aarch64 is
-  packaged locally. There is no manual or branch build. The runtime
+  `.github/workflows/release.yml` runs the same scripts on a native runner on push to
+  `release` only (the head must be a promotion merge whose tree equals a `main` commit,
+  and tag `v<version>` from `Cargo.toml` must not exist yet), creates that tag and the
+  GitHub release on the release head and attaches the x86_64 archive; it builds no
+  aarch64 archive or image, so aarch64 is packaged locally. There is no manual or other
+  branch build. The runtime
   image the archive's executable came from (`STRIDE_IMAGE_TAG`) is pushed to
   `ghcr.io/tysee/garmin-stride` as `<tag>-x86_64` and, once the release exists,
   published as the `<tag>` manifest list whose digest the run summary prints;
