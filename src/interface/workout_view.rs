@@ -192,6 +192,7 @@ fn steps(items: &[Step], depth: usize, lines: &mut Vec<String>) {
                 target,
                 secondary_target,
                 exercise,
+                stroke,
             } => {
                 let duration = duration_text(duration);
                 lines.push(format!(
@@ -201,6 +202,9 @@ fn steps(items: &[Step], depth: usize, lines: &mut Vec<String>) {
                 ));
                 if let Some(target) = secondary_target {
                     lines.push(format!("{indent}   Secondary: {}", intensity(target)));
+                }
+                if let Some(stroke) = stroke {
+                    lines.push(format!("{indent}   Stroke: {}", stroke.as_str()));
                 }
                 if let Some(e) = exercise {
                     lines.push(format!("{indent}   {}", exercise_text(e)));
@@ -281,6 +285,8 @@ pub(super) struct StepRow {
     pub duration: String,
     pub target: String,
     pub exercise: String,
+    /// Prescribed swim stroke; empty when the step has none.
+    pub stroke: String,
     pub note: String,
 }
 pub(super) fn step_rows(workout: &Workout) -> Vec<StepRow> {
@@ -310,6 +316,7 @@ fn flatten(items: &[Step], prefix: &str, rows: &mut Vec<StepRow>) {
                     duration: format!("{} steps", steps.len()),
                     target: String::new(),
                     exercise: String::new(),
+                    stroke: String::new(),
                     note: if *skip_last_rest {
                         "skip final rest".into()
                     } else {
@@ -325,6 +332,7 @@ fn flatten(items: &[Step], prefix: &str, rows: &mut Vec<StepRow>) {
                 target,
                 secondary_target,
                 exercise,
+                stroke,
             } => {
                 let mut target_text = match target {
                     Target::None => String::new(),
@@ -347,6 +355,7 @@ fn flatten(items: &[Step], prefix: &str, rows: &mut Vec<StepRow>) {
                     exercise: exercise
                         .as_ref()
                         .map_or(String::new(), |e| exercise_text(e)),
+                    stroke: stroke.map_or(String::new(), |s| s.as_str().into()),
                     note: description.clone(),
                 });
             }
@@ -362,8 +371,13 @@ pub(super) fn step_details(row: &StepRow) -> String {
             value.to_string()
         }
     };
+    let stroke = if row.stroke.is_empty() {
+        String::new()
+    } else {
+        format!("\nStroke: {}", row.stroke)
+    };
     format!(
-        "Step {}\nKind: {}\nDuration: {}\nTarget: {}\nExercise: {}\nNote: {}",
+        "Step {}\nKind: {}\nDuration: {}\nTarget: {}\nExercise: {}{stroke}\nNote: {}",
         row.number,
         row.kind,
         row.duration,

@@ -1,7 +1,7 @@
 //! src/history/sqlite_details.rs stores per-activity details as a versioned JSON document
 //! beside the summary row and reads them back with the linked library workout name.
 
-use super::{ActivityDetails, StoredDetails};
+use super::{ActivityDetails, StoredDetails, SwimEffort, SwimInterval, Swimming};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,89 @@ struct DetailsDocument {
     training_effect_label: Option<String>,
     training_load: Option<f64>,
     workout_id: Option<u64>,
+    /// Absent for other sports and for rows stored before swims were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swimming: Option<SwimmingDocument>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwimmingDocument {
+    pool_length_meters: Option<f64>,
+    total: EffortDocument,
+    intervals: Vec<IntervalDocument>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntervalDocument {
+    effort: EffortDocument,
+    lengths: Vec<EffortDocument>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EffortDocument {
+    stroke_type: Option<String>,
+    distance_meters: Option<f64>,
+    moving_seconds: Option<f64>,
+    rest_seconds: Option<f64>,
+    strokes: Option<u32>,
+    swolf: Option<f64>,
+}
+
+impl From<&Swimming> for SwimmingDocument {
+    fn from(d: &Swimming) -> Self {
+        Self {
+            pool_length_meters: d.pool_length_meters,
+            total: (&d.total).into(),
+            intervals: d
+                .intervals
+                .iter()
+                .map(|i| IntervalDocument {
+                    effort: (&i.effort).into(),
+                    lengths: i.lengths.iter().map(Into::into).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+impl From<SwimmingDocument> for Swimming {
+    fn from(d: SwimmingDocument) -> Self {
+        Self {
+            pool_length_meters: d.pool_length_meters,
+            total: d.total.into(),
+            intervals: d
+                .intervals
+                .into_iter()
+                .map(|i| SwimInterval {
+                    effort: i.effort.into(),
+                    lengths: i.lengths.into_iter().map(Into::into).collect(),
+                })
+                .collect(),
+        }
+    }
+}
+impl From<&SwimEffort> for EffortDocument {
+    fn from(d: &SwimEffort) -> Self {
+        Self {
+            stroke_type: d.stroke_type.clone(),
+            distance_meters: d.distance_meters,
+            moving_seconds: d.moving_seconds,
+            rest_seconds: d.rest_seconds,
+            strokes: d.strokes,
+            swolf: d.swolf,
+        }
+    }
+}
+impl From<EffortDocument> for SwimEffort {
+    fn from(d: EffortDocument) -> Self {
+        Self {
+            stroke_type: d.stroke_type,
+            distance_meters: d.distance_meters,
+            moving_seconds: d.moving_seconds,
+            rest_seconds: d.rest_seconds,
+            strokes: d.strokes,
+            swolf: d.swolf,
+        }
+    }
 }
 
 impl From<&ActivityDetails> for DetailsDocument {
@@ -35,6 +118,7 @@ impl From<&ActivityDetails> for DetailsDocument {
             training_effect_label: d.training_effect_label.clone(),
             training_load: d.training_load,
             workout_id: d.workout_id,
+            swimming: d.swimming.as_ref().map(Into::into),
         }
     }
 }
@@ -53,6 +137,7 @@ impl TryFrom<DetailsDocument> for ActivityDetails {
             training_effect_label: d.training_effect_label,
             training_load: d.training_load,
             workout_id: d.workout_id,
+            swimming: d.swimming.map(Into::into),
         })
     }
 }

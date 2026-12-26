@@ -1,7 +1,7 @@
 //! src/interface/responses.rs maps history domain records into the v1 JSON
 //! contract shared by the CLI and MCP tools, including explicit integration status.
 
-use crate::history::{Activity, ActivityDetailsView, HistorySummary};
+use crate::history::{Activity, ActivityDetailsView, HistorySummary, SwimEffort, Swimming};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -100,8 +100,47 @@ pub(super) fn activity_details(view: ActivityDetailsView) -> serde_json::Value {
             "training_load": d.training_load,
             "workout_id": d.workout_id,
             "workout_name": workout_name,
+            "swimming": d.swimming.as_ref().map(swimming),
         },
         "scope": "local_snapshot",
+    })
+}
+
+/// A pool swim: totals, then each interval with its lengths, numbered from 1 in swum order.
+fn swimming(swim: &Swimming) -> serde_json::Value {
+    let mut value = swim_effort(&swim.total);
+    value["pool_length_meters"] = serde_json::json!(swim.pool_length_meters);
+    value["intervals"] = swim
+        .intervals
+        .iter()
+        .enumerate()
+        .map(|(index, interval)| {
+            let mut value = swim_effort(&interval.effort);
+            value["index"] = (index + 1).into();
+            value["lengths"] = interval
+                .lengths
+                .iter()
+                .enumerate()
+                .map(|(index, length)| {
+                    let mut value = swim_effort(length);
+                    value["index"] = (index + 1).into();
+                    value
+                })
+                .collect();
+            value
+        })
+        .collect();
+    value
+}
+fn swim_effort(effort: &SwimEffort) -> serde_json::Value {
+    serde_json::json!({
+        "stroke_type": effort.stroke_type,
+        "distance_meters": effort.distance_meters,
+        "moving_seconds": effort.moving_seconds,
+        "rest_seconds": effort.rest_seconds,
+        "moving_pace_seconds_per_100m": effort.pace_seconds_per_100m(),
+        "strokes": effort.strokes,
+        "swolf": effort.swolf,
     })
 }
 

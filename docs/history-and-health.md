@@ -75,9 +75,25 @@ An assistant reads them with `get_activity_details_v1`. `details.status` is
 zones are missing. When the activity came from a library workout, the reply names the
 workout in full from the local library, even if the watch cut the name.
 
+A pool swim (`lap_swimming`) also gets a `swimming` block, but only from a read by ID:
+`stride garmin details ID` or `sync_activity_details_v1`. Activity imports do not carry it,
+so it is null until that read, and it is always null for other sports. It holds the pool
+length and, for the whole swim, for each interval and for each length:
+
+| Field | Meaning |
+| --- | --- |
+| `distance_meters`, `strokes`, `stroke_type` | As Garmin recorded them; `mixed` when the parts differ |
+| `moving_seconds` | Time spent swimming, without rest at the wall |
+| `moving_pace_seconds_per_100m` | `moving_seconds` per 100 m of that distance |
+| `rest_seconds` | Recorded time at the wall; an interval includes the rest that follows it |
+| `swolf` | Garmin's value; if Garmin sends none for a length, its seconds plus its strokes |
+
+Time while the watch timer was paused is not recorded and counts as neither. If Garmin
+sends no average SWOLF, Stride averages the lengths, and only when every length has one.
+
 To check which fields your account's Garmin responses carry before relying on them,
 `stride garmin sample --kind activity --id ID` (or `activity-list`, `hr-zones`,
-`exercise-sets`, `weight --date DATE`) prints only the key and type tree of one
+`exercise-sets`, `splits`, `weight --date DATE`) prints only the key and type tree of one
 response. It prints no values and stores nothing, so the output is safe to share in
 an issue.
 

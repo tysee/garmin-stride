@@ -6,6 +6,7 @@ mod service;
 mod sqlite;
 mod sqlite_details;
 mod sqlite_write;
+mod swimming;
 
 pub use domain::{
     Activity, ActivityDetails, ActivityDetailsView, ActivityPeriod, ActivityQuery,
@@ -17,3 +18,4 @@ pub use service::{
     HistoryRepository, HistoryService, HistoryWrite,
 };
 pub use sqlite::SqliteHistory;
+pub use swimming::{POOL_SWIM_SPORT, SwimEffort, SwimInterval, Swimming};

@@ -106,6 +106,7 @@ mod tests {
                     relative_load: None,
                 })
             }),
+            stroke: None,
         }
     }
     fn workout(steps: Vec<Step>) -> Workout {

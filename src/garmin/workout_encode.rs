@@ -2,7 +2,7 @@
 //! It owns vendor IDs and unit conversions, including inverse pace ranges and strength loads
 //! in kilograms, as a benchmark percentage or as a Coach intensity label.
 
-use crate::workouts::{Duration, Step, Target, Workout};
+use crate::workouts::{Duration, Step, Stroke, Target, Workout};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
@@ -46,7 +46,7 @@ fn steps(source: &[Step], order: &mut usize) -> Result<Vec<Value>> {
                 "type":"RepeatGroupDTO","stepOrder":current,"stepType":{"stepTypeId":6,"stepTypeKey":"repeat","displayOrder":6},
                 "numberOfIterations":count,"endCondition":condition(7,"iterations"),"endConditionValue":count,
                 "smartRepeat":false,"skipLastRestStep":skip_last_rest,"workoutSteps":steps(children,order)?})),
-            Step::Exercise { kind, description, duration, target, secondary_target, exercise } => {
+            Step::Exercise { kind, description, duration, target, secondary_target, exercise, stroke } => {
                 let id = match kind.as_str() { "warmup"=>1,"cooldown"=>2,"interval"=>3,"recovery"=>4,"rest"=>5,"other"=>7,"main"=>8,_=>bail!("unsupported step type") };
                 let (condition_id, key, amount) = match duration {
                     Duration::Seconds(n) => (2,"time",json!(n)), Duration::Meters(n) => (3,"distance",json!(n)),
@@ -72,10 +72,30 @@ fn steps(source: &[Step], order: &mut usize) -> Result<Vec<Value>> {
                         value["benchmarkKey"] = json!(benchmark.key);
                     }
                 }
+                if let Some(stroke) = stroke { value["strokeType"] = stroke_type(*stroke); }
                 Ok(value)
             }
         }
     }).collect()
+}
+/// Garmin's workout stroke IDs and keys, in its own alphabetical order; ID 0 means none.
+/// Medley and mixed strokes have further IDs that the editor does not represent.
+pub(super) const STROKES: [(u64, &str, Stroke); 6] = [
+    (1, "any_stroke", Stroke::Any),
+    (2, "backstroke", Stroke::Backstroke),
+    (3, "breaststroke", Stroke::Breaststroke),
+    (4, "drill", Stroke::Drill),
+    (5, "fly", Stroke::Butterfly),
+    (6, "free", Stroke::Freestyle),
+];
+fn stroke_type(stroke: Stroke) -> Value {
+    STROKES
+        .iter()
+        .find(|(_, _, known)| *known == stroke)
+        .map_or(
+            Value::Null,
+            |(id, key, _)| json!({"strokeTypeId":id,"strokeTypeKey":key,"displayOrder":id}),
+        )
 }
 fn condition(id: u32, key: &str) -> Value {
     json!({"conditionTypeId":id,"conditionTypeKey":key,"displayOrder":id,"displayable":id != 7})

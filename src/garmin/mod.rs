@@ -36,4 +36,5 @@ pub use benchmarks::GarminBenchmarks;
 
 mod coach;
 mod sample;
+mod swimming;
 pub use sample::{SampleClient, SampleKind, SampleRequest, sample, shape};

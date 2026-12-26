@@ -94,10 +94,11 @@ impl HistoryService {
                 .ok_or(HistoryError::InvalidQuery(
                     "activity ID must be a Garmin number",
                 ))?;
-        if self.repository.find(garmin_id)?.is_none() {
-            return Err(HistoryError::NotStored);
-        }
-        let details = source.details(id)?;
+        let activity = self
+            .repository
+            .find(garmin_id)?
+            .ok_or(HistoryError::NotStored)?;
+        let details = source.details(id, &activity.sport)?;
         let mut transaction = self.repository.begin_sync()?;
         transaction.put_details(garmin_id, &details, &now())?;
         transaction.commit()?;
@@ -176,9 +177,10 @@ pub trait ActivityPageSource {
     ) -> Result<Vec<Activity>, HistoryError>;
 }
 
-/// Garmin's per-activity details read by ID; the adapter validates every value.
+/// Garmin's per-activity details read by ID; the adapter validates every value. The stored
+/// sport decides whether a pool-swim breakdown is read as well.
 pub trait ActivityDetailsSource {
-    fn details(&self, garmin_id: u64) -> Result<ActivityDetails, HistoryError>;
+    fn details(&self, garmin_id: u64, sport: &str) -> Result<ActivityDetails, HistoryError>;
 }
 
 fn valid_id(garmin_id: &str) -> Result<(), HistoryError> {

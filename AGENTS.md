@@ -41,6 +41,10 @@ tools through mise. Do not install tools or dependencies without authorization.
   `stride config network` and the menu's Garmin network screen edit only those two `[garmin]`
   lines in place (`src/config/network.rs`, no TOML editing dependency): a re-parse must show
   no other change, the candidate loads and builds the client, then replaces the file atomically.
+- `src/history/swimming.rs`, `src/garmin/swimming.rs`: the pool-swim breakdown of a
+  `lap_swimming` activity, read only by ID (`/splits`, one more GET) and stored inside the
+  details document. Rest laps and idle lengths become rest of the effort before them; a
+  reported moving time that still contains rest is replaced by the swum lengths' time.
 - `src/health/`: pure metric/date types and bounded sync/read services; SQLite and
   document adapters. Eight datasets commit atomically per day, failed days retain
   previous snapshots. A summary refresh re-reads sample-free Personal API datasets of a
@@ -106,7 +110,8 @@ tools through mise. Do not install tools or dependencies without authorization.
   remote identity, reject changed sources, and journal writes before execution.
   A definite Garmin refusal (HTTP 4xx) returns the draft to `draft` or releases the
   delivery reservation; only uncertain outcomes stay pending, and the user closes them
-  explicitly with abandon/clear-delivery. Unsupported remote features stay read-only.
+  explicitly with abandon/clear-delivery. A swim step's stroke round-trips by Garmin's
+  stroke ID; medley, drill types and equipment do not. Unsupported remote features stay read-only.
   The old test ledger is historical only.
 - `src/workouts/coach/`: pure plan/window types, bounded import/read use cases and
   storage ports; Garmin DTOs stay in `src/garmin/coach.rs`. Coach snapshots and their
