@@ -45,13 +45,14 @@ pub(super) enum GarminCommand {
         #[arg(long, requires = "start")]
         end: Option<NaiveDate>,
     },
-    /// Re-read one stored activity's details (heart rate, zones, Training Effect) by ID.
+    /// Re-read one stored activity's details (heart rate, zones, Training Effect, pool-swim
+    /// intervals) by ID.
     Details { id: String },
     /// Print only the key/type tree of one Garmin response (no values); nothing is stored.
     Sample {
         #[arg(long, value_enum)]
         kind: SampleKindArg,
-        /// Garmin activity ID for activity, hr-zones and exercise-sets.
+        /// Garmin activity ID for activity, hr-zones, exercise-sets and splits.
         #[arg(long)]
         id: Option<u64>,
         /// Garmin calendar date (YYYY-MM-DD): required for weight, optional for activity-list.
@@ -69,6 +70,7 @@ pub(super) enum SampleKindArg {
     Activity,
     HrZones,
     ExerciseSets,
+    Splits,
     Weight,
 }
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -152,6 +154,7 @@ pub(super) fn run(
                     SampleKindArg::Activity => SampleKind::Activity,
                     SampleKindArg::HrZones => SampleKind::HrZones,
                     SampleKindArg::ExerciseSets => SampleKind::ExerciseSets,
+                    SampleKindArg::Splits => SampleKind::Splits,
                     SampleKindArg::Weight => SampleKind::Weight,
                 },
                 client: match client {

@@ -78,7 +78,7 @@ impl HistoryMcp {
                 "next_tick_at": scheduler.as_ref().filter(|_| enabled).and_then(|s| s.next_tick_at.clone()),
                 "last_error": scheduler.as_ref().and_then(|s| s.last_error.clone()),
             });
-            Ok(json!({"contract_version":1,"toolset_version":"2026-12-02-events-background.1","coach_support":{"window_days":7,"relative_load":true,"minimum_repetitions":true,"adaptation":"reviewed_drafts","rescheduling":true,"rescheduling_scope":"single_session","scheduling":true,"scheduling_scope":"single_workout"},"garmin_access":allowed,
+            Ok(json!({"contract_version":1,"toolset_version":"2026-12-26-swimming.1","coach_support":{"window_days":7,"relative_load":true,"minimum_repetitions":true,"adaptation":"reviewed_drafts","rescheduling":true,"rescheduling_scope":"single_session","scheduling":true,"scheduling_scope":"single_workout"},"garmin_access":allowed,
                 "garmin_operation_running":busy,"history":StatusResponse::from(history),
                 "health":{"day_count":health.day_count,"latest":health.latest.map(|d|d.to_string())},
                 "watch_receipt_supported":false,"sync_credentials":"profile_private_file",
@@ -149,7 +149,7 @@ impl HistoryMcp {
         result(json!({"activity":row.map(ActivityResponse::from),"scope":"local_snapshot"}))
     }
     #[tool(
-        description = "Read one saved activity's details by exact Garmin ID: average/max heart rate, seconds in heart-rate zones 1-5, calories, aerobic/anaerobic Training Effect and label, training load, and the linked Garmin workout ID with its full local library name. Every value is null when Garmin did not report it (never 0). details.status is available, no_data or not_synced (sync_activities_v1 or sync_activity_details_v1 imports details). Units are in field names. No Garmin access; activity is null when not stored.",
+        description = "Read one saved activity's details by exact Garmin ID: average/max heart rate, seconds in heart-rate zones 1-5, calories, aerobic/anaerobic Training Effect and label, training load, and the linked Garmin workout ID with its full local library name. For a lap_swimming activity, swimming holds pool length, moving time and pace per 100 m without rest at the wall, rest, strokes, average SWOLF, and the same values per interval and per length with the detected stroke; it stays null for other sports and until sync_activity_details_v1 has read the swim. Every value is null when Garmin did not report it (never 0). details.status is available, no_data or not_synced (sync_activities_v1 or sync_activity_details_v1 imports details). Units are in field names. No Garmin access; activity is null when not stored.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

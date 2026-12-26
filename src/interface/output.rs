@@ -107,6 +107,40 @@ fn line(value: &str) -> String {
     value.chars().flat_map(char::escape_debug).collect()
 }
 
+/// Pool-swim totals and one line per interval; lengths stay in the JSON output.
+fn swim_text(text: &mut String, swim: &crate::history::Swimming) {
+    let number = |value: Option<f64>, unit: &str| {
+        value.map_or_else(|| "not reported".to_owned(), |v| format!("{v:.0}{unit}"))
+    };
+    let effort = |e: &crate::history::SwimEffort| {
+        let pace = e.pace_seconds_per_100m().map_or_else(
+            || "not reported".to_owned(),
+            |s| {
+                let s = s.round() as u64;
+                format!("{}:{:02} /100 m", s / 60, s % 60)
+            },
+        );
+        format!(
+            "distance {} {}, moving {}, rest {}, pace {pace}, strokes {}, SWOLF {}",
+            number(e.distance_meters, " m"),
+            e.stroke_type.as_deref().unwrap_or("(stroke not reported)"),
+            number(e.moving_seconds, " s"),
+            number(e.rest_seconds, " s"),
+            number(e.strokes.map(f64::from), ""),
+            number(e.swolf, "")
+        )
+    };
+    let _ = writeln!(
+        text,
+        "Swim: pool {}, {}",
+        number(swim.pool_length_meters, " m"),
+        effort(&swim.total)
+    );
+    for (index, interval) in swim.intervals.iter().enumerate() {
+        let _ = writeln!(text, "  {}. {}", index + 1, effort(&interval.effort));
+    }
+}
+
 /// Human view of one activity's stored details; missing values read "not reported".
 pub(super) fn details_text(view: &crate::history::ActivityDetailsView) -> String {
     let a = &view.activity;
@@ -155,6 +189,9 @@ pub(super) fn details_text(view: &crate::history::ActivityDetailsView) -> String
             .unwrap_or_default()
     );
     let _ = writeln!(text, "Training load: {}", show(d.training_load, ""));
+    if let Some(swim) = &d.swimming {
+        swim_text(&mut text, swim);
+    }
     match (d.workout_id, &view.workout_name) {
         (Some(id), Some(name)) => {
             let _ = writeln!(text, "Workout: {name} (Garmin ID {id})");
@@ -166,4 +203,33 @@ pub(super) fn details_text(view: &crate::history::ActivityDetailsView) -> String
     }
     let _ = write!(text, "Synced: {}", stored.synced_at);
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::{SwimEffort, SwimInterval, Swimming};
+
+    #[test]
+    fn swim_text_shows_moving_pace_and_names_missing_values() {
+        let swim = Swimming {
+            pool_length_meters: Some(25.0),
+            total: SwimEffort {
+                stroke_type: Some("freestyle".into()),
+                distance_meters: Some(50.0),
+                moving_seconds: Some(62.0),
+                rest_seconds: Some(20.0),
+                strokes: Some(28),
+                swolf: Some(45.0),
+            },
+            intervals: vec![SwimInterval::default()],
+        };
+        let mut text = String::new();
+        swim_text(&mut text, &swim);
+        assert_eq!(
+            text,
+            "Swim: pool 25 m, distance 50 m freestyle, moving 62 s, rest 20 s, pace 2:04 /100 m, strokes 28, SWOLF 45\n  \
+             1. distance not reported (stroke not reported), moving not reported, rest not reported, pace not reported, strokes not reported, SWOLF not reported\n"
+        );
+    }
 }

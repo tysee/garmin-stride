@@ -90,6 +90,12 @@ the server. The server's JSON log lines now carry fixed cause fields (`failure`,
 `http_status`, `operation`, `error_kind` and others described above) instead of library
 error text, so a log filter that matched the earlier messages needs updating.
 
+**0.10.x to 0.11.0:** no schema or configuration change; replace the binary and restart
+the server. Pool swims imported earlier show their intervals after one read by ID
+(`stride garmin details ID`), and swim workouts that were read-only because of a stroke
+become editable after `stride workout sync`. A 0.10.x binary cannot read swim details or
+workouts with a stroke that 0.11.0 stored; sync those again after a downgrade.
+
 **0.10.1 to 0.10.2:** no schema, configuration or runtime change. Releases are now
 published by merging a pull request from `main` into `release`; the release workflow
 creates the `v<version>` tag (see [deployment](deployment.md#raspberry-pi)).

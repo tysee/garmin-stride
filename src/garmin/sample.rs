@@ -18,6 +18,7 @@ pub enum SampleKind {
     Activity,
     HrZones,
     ExerciseSets,
+    Splits,
     Weight,
 }
 /// Which authenticated client reads it; Connect-only resources ignore Personal.
@@ -77,6 +78,11 @@ pub fn sample(
         ),
         SampleKind::ExerciseSets => (
             format!("/activity-service/activity/{}/exerciseSets", id()?),
+            vec![],
+            true,
+        ),
+        SampleKind::Splits => (
+            format!("/activity-service/activity/{}/splits", id()?),
             vec![],
             true,
         ),

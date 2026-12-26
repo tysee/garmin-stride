@@ -1,5 +1,5 @@
 //! src/workouts/domain/equivalence.rs compares a reviewed candidate with a saved definition.
-//! It allows only representation rounding in physical values; steps, names, targets and
+//! It allows only representation rounding in physical values; steps, names, strokes, targets and
 //! benchmark and Coach-relative loads must agree exactly.
 
 use super::{Duration, Exercise, Step, Target, Workout};
@@ -114,6 +114,7 @@ fn steps(a: &[Step], b: &[Step]) -> bool {
                     target: at,
                     secondary_target: ast,
                     exercise: ae,
+                    stroke: a_stroke,
                 },
                 Step::Exercise {
                     kind: bk,
@@ -122,6 +123,7 @@ fn steps(a: &[Step], b: &[Step]) -> bool {
                     target: bt,
                     secondary_target: bst,
                     exercise: be,
+                    stroke: b_stroke,
                 },
             ) => {
                 ak == bk
@@ -130,6 +132,7 @@ fn steps(a: &[Step], b: &[Step]) -> bool {
                     && target(at, bt)
                     && secondary(ast, bst)
                     && exercise(ae, be)
+                    && a_stroke == b_stroke
             }
             _ => false,
         })

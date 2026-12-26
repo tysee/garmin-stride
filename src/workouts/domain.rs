@@ -60,12 +60,38 @@ pub enum Step {
         target: Target,
         secondary_target: Option<Target>,
         exercise: Option<Box<Exercise>>,
+        /// Swimming segments only; `None` means the step prescribes no stroke.
+        stroke: Option<Stroke>,
     },
     Repeat {
         count: u32,
         skip_last_rest: bool,
         steps: Vec<Step>,
     },
+}
+
+/// Prescribed swim stroke. `Any` is Garmin's explicit "any stroke", not a missing value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stroke {
+    Freestyle,
+    Backstroke,
+    Breaststroke,
+    Butterfly,
+    Drill,
+    Any,
+}
+impl Stroke {
+    /// Stable label shared by the document contract and human views.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Freestyle => "freestyle",
+            Self::Backstroke => "backstroke",
+            Self::Breaststroke => "breaststroke",
+            Self::Butterfly => "butterfly",
+            Self::Drill => "drill",
+            Self::Any => "any",
+        }
+    }
 }
 
 /// Completion condition with explicit physical units.

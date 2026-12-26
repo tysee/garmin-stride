@@ -17,10 +17,14 @@ strength exercise names its Garmin category and exercise and carries at most one
 load: `weight_kg`, or `benchmark_percentage` (1-100) together with the
 `benchmark_key` whose one-rep max it refers to (a key from `list_benchmarks_v1`,
 such as `BARBELL_DEADLIFT`), or a `relative_load` label (`light`, `moderate`,
-`heavy`). These load modes are mutually exclusive. Workouts that use features the editor does not
+`heavy`). These load modes are mutually exclusive. A swimming step may name its stroke
+in `stroke_type`: `freestyle`, `backstroke`, `breaststroke`, `butterfly`, `drill` or
+`any`. Omit it to prescribe none; other sports refuse it. Workouts that use features the editor does not
 understand stay visible but read-only, with the reason shown. Their steps are
 still readable as a display-only `outline` (in `get_workout_v1`, `workout show`
-and the menu), which is never written back.
+and the menu), which is never written back. For swims these are medley and mixed strokes, drill types
+(kick, pull) and equipment. A swim synced before Stride read strokes stays read-only
+until you sync the library again.
 
 Keep workout names within 32 bytes of UTF-8. Latin letters take one byte, Cyrillic
 letters two and a long dash three, so about 14 Cyrillic letters with spaces fit.

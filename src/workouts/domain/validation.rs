@@ -71,12 +71,17 @@ impl Workout {
                     "swimming requires an explicit pool length in meters",
                 )?;
             }
-            validate_steps(&segment.steps, 0, &mut count)?;
+            validate_steps(&segment.steps, 0, &mut count, segment.sport == "swimming")?;
         }
         Ok(())
     }
 }
-fn validate_steps(steps: &[Step], depth: usize, count: &mut usize) -> Result<(), WorkoutError> {
+fn validate_steps(
+    steps: &[Step],
+    depth: usize,
+    count: &mut usize,
+    swimming: bool,
+) -> Result<(), WorkoutError> {
     require(
         !steps.is_empty() && depth <= 3,
         "steps must be nonempty with at most three repeat nesting levels",
@@ -91,7 +96,7 @@ fn validate_steps(steps: &[Step], depth: usize, count: &mut usize) -> Result<(),
                 ..
             } => {
                 require((1..=100).contains(repeats), "repeat count must be 1..=100")?;
-                validate_steps(steps, depth + 1, count)?;
+                validate_steps(steps, depth + 1, count, swimming)?;
             }
             Step::Exercise {
                 kind,
@@ -100,7 +105,12 @@ fn validate_steps(steps: &[Step], depth: usize, count: &mut usize) -> Result<(),
                 target,
                 secondary_target,
                 exercise,
+                stroke,
             } => {
+                require(
+                    swimming || stroke.is_none(),
+                    "stroke_type applies only to swimming steps",
+                )?;
                 require(
                     matches!(
                         kind.as_str(),

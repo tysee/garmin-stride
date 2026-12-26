@@ -263,7 +263,7 @@ impl HistoryMcp {
         .await
     }
     #[tool(
-        description = "Explicitly re-read one stored activity's details from Garmin Connect by ID (summary and heart-rate zone times; two reads) and store them; values this read lacks keep earlier imports. Requires the Garmin grant and Connect session. Activity syncs already store details reported in the activity list, so use this only when get_activity_details_v1 shows not_synced or missing zones. Returns the same document as get_activity_details_v1. Quote the user's sync request.",
+        description = "Explicitly re-read one stored activity's details from Garmin Connect by ID (summary and heart-rate zone times; for a lap_swimming activity also its intervals and lengths; two or three reads) and store them; values this read lacks keep earlier imports. Requires the Garmin grant and Connect session. Activity syncs already store details reported in the activity list, so use this only when get_activity_details_v1 shows not_synced, missing zones or a pool swim whose swimming is null. Returns the same document as get_activity_details_v1. Quote the user's sync request.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

@@ -53,5 +53,8 @@ mod events;
 #[path = "cases/scheduler.rs"]
 mod scheduler;
 
+#[path = "cases/swimming.rs"]
+mod swimming;
+
 #[path = "cases/webhook.rs"]
 mod webhook;

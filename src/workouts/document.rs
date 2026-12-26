@@ -2,7 +2,8 @@
 //! Conversion validates domain invariants; Garmin-specific JSON never enters this document.
 
 use super::{
-    BenchmarkLoad, Duration, Exercise, LibraryWorkout, Segment, Step, Target, Workout, WorkoutError,
+    BenchmarkLoad, Duration, Exercise, LibraryWorkout, Segment, Step, Stroke, Target, Workout,
+    WorkoutError,
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,10 @@ pub enum StepDocument {
         target: TargetDocument,
         secondary_target: Option<TargetDocument>,
         exercise: Option<Box<ExerciseDocument>>,
+        /// Swim stroke of this step, only in a swimming segment; omit it to prescribe none.
+        /// `any` is Garmin's explicit "any stroke".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke_type: Option<StrokeDocument>,
     },
     Repeat {
         count: u32,
@@ -49,6 +54,17 @@ pub enum StepDocument {
         skip_last_rest: bool,
         steps: Vec<StepDocument>,
     },
+}
+/// Swim strokes a step can prescribe; any other value is rejected.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeDocument {
+    Freestyle,
+    Backstroke,
+    Breaststroke,
+    Butterfly,
+    Drill,
+    Any,
 }
 /// Completion values expressed in seconds, meters or repetition counts.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -182,6 +198,7 @@ impl From<StepDocument> for Step {
                 target,
                 secondary_target,
                 exercise,
+                stroke_type,
             } => Self::Exercise {
                 kind,
                 description,
@@ -197,6 +214,7 @@ impl From<StepDocument> for Step {
                         benchmark: benchmark_load(e.benchmark_percentage, e.benchmark_key),
                     })
                 }),
+                stroke: stroke_type.map(Into::into),
             },
         }
     }
@@ -230,6 +248,7 @@ impl From<Step> for StepDocument {
                 target,
                 secondary_target,
                 exercise,
+                stroke,
             } => Self::Step {
                 kind,
                 description,
@@ -246,7 +265,32 @@ impl From<Step> for StepDocument {
                         benchmark_key: e.benchmark.map(|b| b.key),
                     })
                 }),
+                stroke_type: stroke.map(Into::into),
             },
+        }
+    }
+}
+impl From<StrokeDocument> for Stroke {
+    fn from(d: StrokeDocument) -> Self {
+        match d {
+            StrokeDocument::Freestyle => Self::Freestyle,
+            StrokeDocument::Backstroke => Self::Backstroke,
+            StrokeDocument::Breaststroke => Self::Breaststroke,
+            StrokeDocument::Butterfly => Self::Butterfly,
+            StrokeDocument::Drill => Self::Drill,
+            StrokeDocument::Any => Self::Any,
+        }
+    }
+}
+impl From<Stroke> for StrokeDocument {
+    fn from(d: Stroke) -> Self {
+        match d {
+            Stroke::Freestyle => Self::Freestyle,
+            Stroke::Backstroke => Self::Backstroke,
+            Stroke::Breaststroke => Self::Breaststroke,
+            Stroke::Butterfly => Self::Butterfly,
+            Stroke::Drill => Self::Drill,
+            Stroke::Any => Self::Any,
         }
     }
 }

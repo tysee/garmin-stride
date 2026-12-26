@@ -354,10 +354,7 @@ fn the_http_server_sends_journal_events_by_itself_when_enabled() -> Result<()> {
     // The secret is not in capabilities or the server's own output.
     let capabilities = http.content("get_capabilities_v1", json!({}))?;
     assert!(!capabilities.to_string().contains(SECRET));
-    assert_eq!(
-        capabilities["toolset_version"],
-        "2026-12-02-events-background.1"
-    );
+    assert_eq!(capabilities["toolset_version"], "2026-12-26-swimming.1");
     // Stopping checks the logs for every credential, the webhook secret included.
     http.stop()?;
     let (ok, shown, _) = stride(&fixture, &["config", "show"])?;
