@@ -1,11 +1,12 @@
 //! src/garmin/activity_details.rs validates per-activity physiology: the optional fields of a
 //! Personal API activity-list row and, by ID, Connect's activity summary and heart-rate zone
-//! times. Values Garmin leaves out stay `None`; out-of-range values reject the response.
+//! times; a pool swim also reads its laps and lengths (`swimming.rs`). Values Garmin leaves
+//! out stay `None`; out-of-range values reject the response.
 //! Field names follow Garmin Connect's activity format; `stride garmin sample` prints the
 //! live key tree (no values) to confirm them against a real account.
 
 use super::ConnectApi;
-use crate::history::{ActivityDetails, ActivityDetailsSource, HistoryError};
+use crate::history::{ActivityDetails, ActivityDetailsSource, HistoryError, POOL_SWIM_SPORT};
 use anyhow::{Context, Result, ensure};
 use reqwest::Method;
 use serde::Deserialize;
@@ -59,6 +60,7 @@ impl ListDetails {
             training_effect_label: label(self.label)?,
             training_load: bounded(self.load, 10_000.0, "training load")?,
             workout_id: workout(self.workout_id)?,
+            swimming: None,
         })
     }
 }
@@ -67,7 +69,7 @@ impl ListDetails {
 fn present(value: Option<f64>) -> Option<f64> {
     value.filter(|v| *v != -1.0 && *v != -2.0)
 }
-fn bounded(value: Option<f64>, max: f64, what: &str) -> Result<Option<f64>> {
+pub(super) fn bounded(value: Option<f64>, max: f64, what: &str) -> Result<Option<f64>> {
     let Some(value) = present(value) else {
         return Ok(None);
     };
@@ -167,6 +169,7 @@ pub(super) fn decode(id: u64, activity: &Value, zones: &Value) -> Result<Activit
         training_effect_label: label(summary.label)?,
         training_load: bounded(summary.load, 10_000.0, "training load")?,
         workout_id: workout(workout_id)?,
+        swimming: None,
     })
 }
 
@@ -191,7 +194,7 @@ fn zone_times(value: &Value) -> Result<[Option<f64>; 5]> {
 }
 
 impl ConnectApi {
-    fn read_details(&self, id: u64) -> Result<ActivityDetails> {
+    fn read_details(&self, id: u64, sport: &str) -> Result<ActivityDetails> {
         let activity: Value = self.http.json(
             Method::GET,
             &format!("/activity-service/activity/{id}"),
@@ -204,13 +207,23 @@ impl ConnectApi {
             &[],
             None,
         )?;
-        decode(id, &activity, &zones)
+        let mut details = decode(id, &activity, &zones)?;
+        if sport == POOL_SWIM_SPORT {
+            let splits: Value = self.http.json(
+                Method::GET,
+                &format!("/activity-service/activity/{id}/splits"),
+                &[],
+                None,
+            )?;
+            details.swimming = super::swimming::decode(&activity["summaryDTO"], &splits)?;
+        }
+        Ok(details)
     }
 }
 
 impl ActivityDetailsSource for ConnectApi {
-    fn details(&self, garmin_id: u64) -> Result<ActivityDetails, HistoryError> {
-        self.read_details(garmin_id)
+    fn details(&self, garmin_id: u64, sport: &str) -> Result<ActivityDetails, HistoryError> {
+        self.read_details(garmin_id, sport)
             .map_err(|error| HistoryError::Upstream(format!("{error:#}")))
     }
 }

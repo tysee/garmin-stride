@@ -1,6 +1,7 @@
 //! src/history/domain.rs defines local activity summaries, import periods and typed
 //! history failures independently of transport, configuration, and storage frameworks.
 
+use super::Swimming;
 use chrono::{DateTime, Days, NaiveDate};
 
 /// Summary of a recorded activity. Timestamp text uses normalized UTC RFC3339.
@@ -31,6 +32,8 @@ pub struct ActivityDetails {
     pub training_load: Option<f64>,
     /// The Garmin workout this activity was recorded from, when Garmin links one.
     pub workout_id: Option<u64>,
+    /// Pool-swim breakdown; only a read by ID of a `lap_swimming` activity fills it.
+    pub swimming: Option<Swimming>,
 }
 
 impl ActivityDetails {
@@ -60,6 +63,8 @@ impl ActivityDetails {
                 .or_else(|| older.training_effect_label.clone()),
             training_load: self.training_load.or(older.training_load),
             workout_id: self.workout_id.or(older.workout_id),
+            // One read describes the whole swim; intervals of two reads never mix.
+            swimming: self.swimming.or_else(|| older.swimming.clone()),
         }
     }
 }

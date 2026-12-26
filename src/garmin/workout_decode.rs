@@ -3,7 +3,7 @@
 //! read-only workout still gets a display-only outline that notes those fields in step text.
 
 use crate::workouts::{
-    BenchmarkLoad, Duration, Exercise, LibraryWorkout, Segment, Step, Target, Workout,
+    BenchmarkLoad, Duration, Exercise, LibraryWorkout, Segment, Step, Stroke, Target, Workout,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -102,10 +102,13 @@ fn definition(value: &Value, mode: Mode) -> Result<Workout> {
                 ],
                 mode,
             )?;
-            Ok(Segment {
-                sport: string(&segment["sportType"]["sportTypeKey"])?,
-                steps: steps(&segment["workoutSteps"], 0, &mut total, mode, order_base)?,
-            })
+            let sport = string(&segment["sportType"]["sportTypeKey"])?;
+            let mut steps = steps(&segment["workoutSteps"], 0, &mut total, mode, order_base)?;
+            // A stroke outside swimming has no meaning; it must not cost the whole outline.
+            if mode == Mode::Outline && sport != "swimming" {
+                clear_strokes(&mut steps);
+            }
+            Ok(Segment { sport, steps })
         })
         .collect::<Result<Vec<_>>>()?;
     let pool = if value["poolLength"].is_null() {
@@ -251,13 +254,12 @@ fn executable(value: &Value, mode: Mode) -> Result<Step> {
             "a benchmark key without a percentage is read-only"
         );
         for (field, id) in [
-            ("strokeType", "strokeTypeId"),
             ("equipmentType", "equipmentTypeId"),
             ("drillType", "drillTypeId"),
         ] {
             ensure!(
                 value[field].is_null() || value[field][id].as_u64() == Some(0),
-                "stroke, drill or equipment-specific steps are read-only"
+                "drill-type or equipment-specific steps are read-only"
             );
         }
         for field in ["exerciseId", "weightPercent", "targetValueType"] {
@@ -329,7 +331,36 @@ fn executable(value: &Value, mode: Mode) -> Result<Step> {
         target: target(value, false)?,
         secondary_target,
         exercise,
+        stroke: match stroke(&value["strokeType"]) {
+            Ok(stroke) => stroke,
+            // An outline shows the rest of a step whose stroke the editor cannot represent.
+            Err(_) if mode == Mode::Outline => None,
+            Err(error) => return Err(error),
+        },
     })
+}
+fn clear_strokes(steps: &mut [Step]) {
+    for step in steps {
+        match step {
+            Step::Repeat { steps, .. } => clear_strokes(steps),
+            Step::Exercise { stroke, .. } => *stroke = None,
+        }
+    }
+}
+/// Garmin writes stroke ID 0 where a step has none. The key, when sent, must agree with the
+/// ID, so a changed vendor list makes the step read-only instead of changing its stroke.
+fn stroke(value: &Value) -> Result<Option<Stroke>> {
+    if value.is_null() || value["strokeTypeId"].as_u64() == Some(0) {
+        return Ok(None);
+    }
+    super::workout_encode::STROKES
+        .iter()
+        .find(|(id, key, _)| {
+            value["strokeTypeId"].as_u64() == Some(*id)
+                && (value["strokeTypeKey"].is_null() || value["strokeTypeKey"] == *key)
+        })
+        .map(|(_, _, stroke)| Some(*stroke))
+        .context("medley, mixed or unknown stroke steps are read-only")
 }
 /// A load given as a whole percentage of a benchmark; Workout::validate bounds it and
 /// rejects a step that also carries kilograms.

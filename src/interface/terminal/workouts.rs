@@ -58,7 +58,12 @@ fn step_choices(workout: &Workout) -> (Vec<StepRow>, Vec<Choice>) {
                 vec![
                     row.number.clone(),
                     row.kind.clone(),
-                    row.exercise.clone(),
+                    // A swim step names its stroke where other steps name an exercise.
+                    if row.exercise.is_empty() {
+                        row.stroke.clone()
+                    } else {
+                        row.exercise.clone()
+                    },
                     row.duration.clone(),
                     row.target.clone(),
                     row.note.clone(),

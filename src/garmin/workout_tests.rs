@@ -2,7 +2,7 @@
 //! Fixtures represent Garmin wire fields independently from the public model document.
 
 use super::{workout_decode::snapshot, workout_encode::payload};
-use crate::workouts::{BenchmarkLoad, Duration, Exercise, Segment, Step, Target, Workout};
+use crate::workouts::{BenchmarkLoad, Duration, Exercise, Segment, Step, Stroke, Target, Workout};
 use anyhow::Context;
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ fn exercise() -> Step {
             benchmark: None,
             relative_load: None,
         })),
+        stroke: None,
     }
 }
 fn benchmark_lift() -> Step {
@@ -39,6 +40,7 @@ fn benchmark_lift() -> Step {
                 key: "BARBELL_DEADLIFT".into(),
             }),
         })),
+        stroke: None,
     }
 }
 fn workout() -> Workout {
@@ -369,4 +371,102 @@ fn null_target_with_values_or_malformed_type_stays_read_only() -> anyhow::Result
         .remove("targetType");
     assert!(snapshot(&wire, 9)?.definition.is_none());
     Ok(())
+}
+
+fn swim(strokes: &[Option<Stroke>]) -> Workout {
+    Workout {
+        name: "Pool".into(),
+        description: String::new(),
+        sport: "swimming".into(),
+        pool_length_meters: Some(25.0),
+        segments: vec![Segment {
+            sport: "swimming".into(),
+            steps: vec![Step::Repeat {
+                count: 2,
+                skip_last_rest: false,
+                steps: strokes
+                    .iter()
+                    .map(|stroke| Step::Exercise {
+                        kind: "interval".into(),
+                        description: String::new(),
+                        duration: Duration::Meters(50.0),
+                        target: Target::None,
+                        secondary_target: None,
+                        exercise: None,
+                        stroke: *stroke,
+                    })
+                    .collect(),
+            }],
+        }],
+    }
+}
+#[test]
+fn swim_strokes_use_garmin_ids_and_survive_a_round_trip() -> anyhow::Result<()> {
+    let expected = [
+        (Stroke::Any, 1, "any_stroke"),
+        (Stroke::Backstroke, 2, "backstroke"),
+        (Stroke::Breaststroke, 3, "breaststroke"),
+        (Stroke::Drill, 4, "drill"),
+        (Stroke::Butterfly, 5, "fly"),
+        (Stroke::Freestyle, 6, "free"),
+    ];
+    let mut strokes: Vec<_> = expected.iter().map(|(stroke, ..)| Some(*stroke)).collect();
+    strokes.push(None);
+    let source = swim(&strokes);
+    let mut wire = payload(&source)?;
+    wire["workoutId"] = json!(7);
+    let steps = &mut wire["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"];
+    for (index, (_, id, key)) in expected.iter().enumerate() {
+        assert_eq!(steps[index]["strokeType"]["strokeTypeId"], *id);
+        assert_eq!(steps[index]["strokeType"]["strokeTypeKey"], *key);
+    }
+    // A step without a stroke sends no stroke; Garmin returns its "none" ID for it.
+    assert!(steps[6].get("strokeType").is_none());
+    steps[6]["strokeType"] = json!({"strokeTypeId":0,"strokeTypeKey":null,"displayOrder":0});
+    let row = snapshot(&wire, 7)?;
+    assert_eq!(row.read_only_reason, None);
+    let read = row.definition.context("editable swim")?;
+    assert_eq!(read, source);
+    assert!(source.equivalent(&read));
+    strokes.swap(0, 1);
+    assert!(
+        !swim(&strokes).equivalent(&read),
+        "a changed stroke is a mismatch"
+    );
+    Ok(())
+}
+#[test]
+fn unsupported_strokes_drill_types_and_equipment_stay_read_only() -> anyhow::Result<()> {
+    for (field, value) in [
+        (
+            "strokeType",
+            json!({"strokeTypeId":7,"strokeTypeKey":"individual_medley"}),
+        ),
+        (
+            "strokeType",
+            json!({"strokeTypeId":6,"strokeTypeKey":"fly"}),
+        ),
+        ("drillType", json!({"drillTypeId":1})),
+        ("equipmentType", json!({"equipmentTypeId":1})),
+    ] {
+        let mut wire = payload(&swim(&[Some(Stroke::Freestyle)]))?;
+        wire["workoutId"] = json!(7);
+        wire["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"][0][field] = value.clone();
+        let row = snapshot(&wire, 7)?;
+        assert!(row.definition.is_none(), "{field} {value}");
+        assert!(row.outline.is_some(), "{field} {value}");
+    }
+    Ok(())
+}
+#[test]
+fn a_stroke_outside_swimming_is_refused() {
+    let mut other = swim(&[Some(Stroke::Freestyle)]);
+    other.sport = "running".into();
+    other.segments[0].sport = "running".into();
+    let error = other.validate().err().map(|e| e.to_string());
+    assert_eq!(
+        error.as_deref(),
+        Some("stroke_type applies only to swimming steps")
+    );
+    assert!(payload(&other).is_err());
 }

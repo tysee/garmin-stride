@@ -29,7 +29,7 @@ The current catalogue has 44 tools, including `get_activity_details_v1`,
 `reschedule_coach_session_v1`, `schedule_workout_v1` and `unschedule_workout_v1`.
 If an existing connection shows fewer, reconnect `garmin-stride` in the client's MCP
 settings to reload its tool definitions. `get_capabilities_v1` reports
-`toolset_version` `2026-12-02-events-background.1`; it checks the running server, not
+`toolset_version` `2026-12-26-swimming.1`; it checks the running server, not
 the client's cached catalogue.
 Client docs: [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli),
 [Claude Code MCP](https://code.claude.com/docs/en/mcp).
@@ -39,7 +39,7 @@ Client docs: [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli),
 Agent workflows also expose `get_capabilities_v1`, `search_activities_v1` (optional
 inclusive UTC dates, sport and name substring, limit and offset; returns the matching total), and `get_activity_v1` (stored Garmin ID).
 `get_activity_details_v1` reads one stored activity's heart rate, zone times, calories,
-Training Effect, load and linked workout (see [activity details](history-and-health.md#activity-details)).
+Training Effect, load, linked workout and pool-swim intervals (see [activity details](history-and-health.md#activity-details)).
 `get_events_v1` reads the local event journal (see [events](#background-sync-and-events)).
 The original `list_activities` contract stays available for existing clients.
 `list_workouts_v1` accepts `standalone: true` to exclude Coach plan workouts.

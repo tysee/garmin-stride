@@ -108,6 +108,7 @@ pub(super) fn changes(draft: &Draft) -> String {
             ("duration", &row.duration, &next.duration),
             ("target", &row.target, &next.target),
             ("exercise/load", &row.exercise, &next.exercise),
+            ("stroke", &row.stroke, &next.stroke),
             ("note", &row.note, &next.note),
         ] {
             change(
@@ -167,6 +168,7 @@ mod tests {
                         benchmark: None,
                         relative_load: Some("heavy".into()),
                     })),
+                    stroke: None,
                 }],
             }],
         }
